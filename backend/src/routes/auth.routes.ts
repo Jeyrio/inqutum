@@ -3,6 +3,11 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { describeAccessControl, permissionsFor } from '../../../shared/access-control';
 import { loadAuthConfig } from '../auth/config';
 import { defaultRevocationStore, RevocationCapacityError, SessionRevocationStore } from '../auth/revocation-store';
+import {
+  SecurityEventConflictError,
+  SecurityEventInvalidationService,
+  SecurityEventValidationError,
+} from '../auth/security-event-invalidation';
 import { issueSessionToken } from '../auth/session-token';
 import { ChallengeReplayGuard, verifyWalletChallenge } from '../auth/wallet-challenge';
 import { NETWORK_PASSPHRASE } from '../config/stellar';
@@ -32,6 +37,7 @@ export function createAuthRouter(options: AuthRouterOptions = {}): Router {
   const passphrase = options.networkPassphrase ?? NETWORK_PASSPHRASE;
   const replayGuard = options.replayGuard ?? new ChallengeReplayGuard();
   const revocationStore = options.revocationStore ?? defaultRevocationStore;
+  const securityEvents = new SecurityEventInvalidationService(revocationStore);
 
   const enableRateLimiting =
     options.enableRateLimiting ??
@@ -177,6 +183,52 @@ export function createAuthRouter(options: AuthRouterOptions = {}): Router {
       alreadyRevoked: result.alreadyRevoked,
       jti: req.sessionClaims.jti,
     });
+  });
+
+  router.post('/auth/security-events/invalidate', authenticate(env, revocationStore), (req: Request, res: Response) => {
+    const actor = req.actor!;
+    if (actor.role === 'anonymous') {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      return sendFailure(res, 401, 'Authentication required', 'UNAUTHENTICATED');
+    }
+
+    const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : actor.wallet ?? '';
+    if (actor.role !== 'maintainer' && (!actor.wallet || subject !== actor.wallet)) {
+      return sendFailure(res, 403, 'Only maintainers can invalidate sessions for another subject', 'FORBIDDEN');
+    }
+
+    try {
+      const receipt = securityEvents.invalidate({
+        eventId: String(req.body?.eventId ?? ''),
+        eventType: req.body?.eventType,
+        subject,
+        jti: req.body?.jti,
+        expiresAtMs: req.body?.expiresAtMs,
+        effectiveAtMs: req.body?.effectiveAtMs,
+        reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+        actorId: actor.wallet ?? actor.role,
+        correlationId: req.correlationId,
+      });
+      return sendSuccess(res, 200, receipt);
+    } catch (err) {
+      if (err instanceof SecurityEventValidationError || err instanceof SecurityEventConflictError || err instanceof RevocationCapacityError) {
+        return sendFailure(res, err.httpStatus, err.message, err.code);
+      }
+      throw err;
+    }
+  });
+
+  router.get('/auth/security-events', authenticate(env, revocationStore), (req: Request, res: Response) => {
+    const actor = req.actor!;
+    if (actor.role === 'anonymous') {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      return sendFailure(res, 401, 'Authentication required', 'UNAUTHENTICATED');
+    }
+    if (actor.role !== 'maintainer') {
+      return sendFailure(res, 403, 'Only maintainers can inspect security invalidation events', 'FORBIDDEN');
+    }
+    const limit = Number(req.query.limit ?? 50);
+    return sendSuccess(res, 200, { events: securityEvents.listEvents(limit) });
   });
 
   router.get('/auth/roles', (_req: Request, res: Response, _next: NextFunction) => {

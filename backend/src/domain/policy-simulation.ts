@@ -66,6 +66,16 @@ export interface PolicySimulationReport {
   readOnlyVerified: boolean;
 }
 
+export class PolicySimulationError extends Error {
+  readonly httpStatus = 400;
+  readonly code = 'INVALID_POLICY_PROPOSAL';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PolicySimulationError';
+  }
+}
+
 export interface ProposedPolicyInput {
   minAmount?: number;
   maxAmount?: number;
@@ -73,6 +83,47 @@ export interface ProposedPolicyInput {
   maxExpiryDays?: number;
   defaultExpiryDays?: number;
   allowedAssets?: string[];
+}
+
+export function validateProposedPolicyInput(
+  input: unknown,
+  current: BusinessPolicy = DEFAULT_POLICY
+): ProposedPolicyInput {
+  if (input === null || input === undefined) {
+    return {};
+  }
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new PolicySimulationError('proposedPolicy must be a plain object');
+  }
+  const raw = input as Record<string, unknown>;
+  const numericFields = ['minAmount', 'maxAmount', 'minExpiryDays', 'maxExpiryDays', 'defaultExpiryDays'] as const;
+  for (const field of numericFields) {
+    if (raw[field] !== undefined) {
+      if (typeof raw[field] !== 'number' || !Number.isFinite(raw[field]) || (raw[field] as number) <= 0) {
+        throw new PolicySimulationError(`${field} must be a positive finite number`);
+      }
+    }
+  }
+  if (raw.allowedAssets !== undefined) {
+    if (!Array.isArray(raw.allowedAssets) || raw.allowedAssets.some((a) => typeof a !== 'string' || !a.trim())) {
+      throw new PolicySimulationError('allowedAssets must be an array of non-empty asset codes');
+    }
+  }
+  const validated = raw as ProposedPolicyInput;
+  const merged = buildProposedPolicy(current, validated);
+  if (merged.invoice.minAmount > merged.invoice.maxAmount) {
+    throw new PolicySimulationError('minAmount cannot exceed maxAmount');
+  }
+  if (merged.invoice.minExpiryDays > merged.invoice.maxExpiryDays) {
+    throw new PolicySimulationError('minExpiryDays cannot exceed maxExpiryDays');
+  }
+  if (
+    merged.invoice.defaultExpiryDays < merged.invoice.minExpiryDays ||
+    merged.invoice.defaultExpiryDays > merged.invoice.maxExpiryDays
+  ) {
+    throw new PolicySimulationError('defaultExpiryDays must fall within [minExpiryDays, maxExpiryDays]');
+  }
+  return validated;
 }
 
 export function buildProposedPolicy(
@@ -86,7 +137,7 @@ export function buildProposedPolicy(
       minExpiryDays: input.minExpiryDays ?? current.invoice.minExpiryDays,
       maxExpiryDays: input.maxExpiryDays ?? current.invoice.maxExpiryDays,
       defaultExpiryDays: input.defaultExpiryDays ?? current.invoice.defaultExpiryDays,
-      allowedAssets: input.allowedAssets !== undefined ? input.allowedAssets : [...current.invoice.allowedAssets],
+      allowedAssets: input.allowedAssets !== undefined ? [...input.allowedAssets] : [...current.invoice.allowedAssets],
     },
   };
 }
@@ -164,13 +215,15 @@ export function simulatePolicyChange(
     }
   }
 
-  const affectedSellers: AffectedSellerSummary[] = Array.from(sellersMap.entries()).map(
-    ([sellerPublicKey, data]) => ({
+  const affectedSellers: AffectedSellerSummary[] = Array.from(sellersMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([sellerPublicKey, data]) => ({
       sellerPublicKey,
       affectedCount: data.count,
       atRiskVolume: data.volume,
-    })
-  );
+    }));
+
+  affectedRecords.sort((a, b) => a.invoiceId.localeCompare(b.invoiceId));
 
   const pendingAtRisk = affectedRecords.filter((r) => r.status === 'PENDING').length;
 

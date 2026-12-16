@@ -148,7 +148,7 @@ export class MemoryJobStore implements JobStore {
     validateFilter(filter);
     const matching = [...this.jobs.values()]
       .filter((j) => (!filter.status || j.status === filter.status) && (!filter.type || j.type === filter.type))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     const offset = filter.offset ?? 0;
     const limit = filter.limit ?? 50;
     return { jobs: matching.slice(offset, offset + limit).map(clone), total: matching.length };

@@ -99,7 +99,7 @@ export class PostgresJobStore implements JobStore {
     const where = `($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR type = $2)`;
     const total = await this.pool.query(`SELECT COUNT(*)::int AS n FROM jobs WHERE ${where}`, params);
     const rows = await this.pool.query(
-      `SELECT ${COLUMNS} FROM jobs WHERE ${where} ORDER BY created_at DESC LIMIT $3 OFFSET $4`,
+      `SELECT ${COLUMNS} FROM jobs WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`,
       [...params, filter.limit ?? 50, filter.offset ?? 0]
     );
     return { jobs: rows.rows.map(rowToJob), total: total.rows[0].n };

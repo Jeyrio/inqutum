@@ -11,7 +11,11 @@ import {
   type ImpersonationPermission,
 } from '../audit/impersonation';
 import { stellarPublicKeySchema } from '../utils/validation';
-import { simulatePolicyChange } from '../domain/policy-simulation';
+import {
+  PolicySimulationError,
+  simulatePolicyChange,
+  validateProposedPolicyInput,
+} from '../domain/policy-simulation';
 import { evaluatePolicyDryRun, parsePolicyDryRunRequest, PolicyDryRunError } from '../domain/policy-dry-run';
 import { loadPolicy } from '../domain/policy';
 import { CapabilityError, CapabilityTokenService, capabilityServiceFromEnv } from '../security/capability-tokens';
@@ -700,14 +704,35 @@ export function createOpsRouter(options: OpsRouterOptions): Router {
     }
   });
 
-  // Policy simulation preview before committing changes (Issue #267)
+  // Policy simulation preview before committing changes (Issue #267, #480)
   router.post('/ops/policy/simulate', admin, async (req, res, next) => {
     try {
-      const invoices = options.storage.getAllInvoices ? await options.storage.getAllInvoices() : [];
       const current = loadPolicy();
-      const simulation = simulatePolicyChange(invoices, req.body?.proposedPolicy || {}, current);
-      res.json({ success: true, data: simulation, correlationId: req.correlationId });
+      const proposedInput = validateProposedPolicyInput(req.body?.proposedPolicy, current);
+      if (!options.storage.getAllInvoices) {
+        return fail(
+          res,
+          req,
+          503,
+          'SIMULATION_UNAVAILABLE',
+          'Storage cannot enumerate invoices, so policy impact cannot be simulated'
+        );
+      }
+      const invoices = await options.storage.getAllInvoices();
+      const simulation = simulatePolicyChange(invoices, proposedInput, current);
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === 'string'
+          ? req.body.idempotencyKey
+          : req.header('idempotency-key') ?? undefined;
+      res.json({
+        success: true,
+        data: idempotencyKey ? { ...simulation, idempotencyKey } : simulation,
+        correlationId: req.correlationId,
+      });
     } catch (err) {
+      if (err instanceof PolicySimulationError) {
+        return fail(res, req, err.httpStatus, err.code, err.message);
+      }
       next(err);
     }
   });
