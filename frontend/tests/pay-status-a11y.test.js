@@ -160,7 +160,8 @@ test('keyboard: Enter submits verification and the busy button keeps focus', () 
   assert.match(panel, /<form onSubmit=\{handleSubmit\}/);
   assert.match(panel, /type="submit" aria-disabled=\{verifying\} aria-busy=\{verifying\}/);
   assert.doesNotMatch(panel, /\sdisabled=\{verifying\}/);
-  assert.match(panel, /if \(verifying\) return;/);
+  // Also ignores a second submit before the parent flips `verifying` (issue #165).
+  assert.match(panel, /if \(verifying \|\| inFlight\.current\) return;/);
 
   const button = source('components/PaymentButton.tsx');
   assert.match(button, /aria-disabled=\{loading\}/);
@@ -171,9 +172,12 @@ test('keyboard: Enter submits verification and the busy button keeps focus', () 
 test('focus and errors: the hash field is invalid, described, and refocused on failure', () => {
   const panel = source('components/PayVerifyPanel.tsx');
   assert.match(panel, /id=\{PAY_FOCUS_IDS\.verifyInput\}/);
-  assert.match(panel, /aria-invalid=\{Boolean\(error\)\}/);
-  assert.match(panel, /aria-describedby=\{error \? `tx-hash-hint \$\{PAY_FOCUS_IDS\.verifyError\}` : 'tx-hash-hint'\}/);
-  assert.match(panel, /if \(!\(await onVerify\(\)\)\) inputRef\.current\?\.focus\(\);/);
+  // `shownError` is the page's error, or the panel's own when onVerify throws (issue #165).
+  assert.match(panel, /const shownError = error \?\? localError;/);
+  assert.match(panel, /aria-invalid=\{Boolean\(shownError\)\}/);
+  assert.match(panel, /aria-describedby=\{shownError \? `tx-hash-hint \$\{PAY_FOCUS_IDS\.verifyError\}` : 'tx-hash-hint'\}/);
+  assert.match(panel, /verified = await onVerify\(\);/);
+  assert.match(panel, /if \(!verified\) inputRef\.current\?\.focus\(\);/);
 
   const proof = source('components/PayProofPanel.tsx');
   assert.match(proof, /id=\{PAY_FOCUS_IDS\.proof\} tabIndex=\{-1\}/);

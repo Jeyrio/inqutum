@@ -7,7 +7,10 @@
  * - Unknown or missing status values fall back to PENDING (safe default).
  * - Accessibility attributes differ between compact and non-compact modes:
  *   compact mode is decorative and carries no live-region semantics.
- * - Explorer link is shown only for PAID invoices with a txHash.
+ * - Explorer link is shown whenever a non-blank string txHash is present,
+ *   whatever the status: a recorded transaction stays inspectable after the
+ *   invoice is later expired or cancelled. Blank or non-string hashes never
+ *   render a link, so the UI cannot point at an empty explorer URL.
  */
 
 const STATUS_DISPLAY = Object.freeze({
@@ -76,7 +79,7 @@ function getStatusAccessibilityAttrs(compact) {
  * @returns {boolean}
  */
 function shouldShowExplorerLink(status, txHash) {
-  return typeof txHash === 'string' && txHash.length > 0;
+  return typeof txHash === 'string' && txHash.trim().length > 0;
 }
 
 module.exports = {
