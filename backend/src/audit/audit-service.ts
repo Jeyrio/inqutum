@@ -196,7 +196,10 @@ export class MemoryAuditStore {
     const list = ids
       .map((id) => this.eventsById.get(id))
       .filter((e): e is AuditEvent => Boolean(e));
-    return list.reverse();
+    return list
+      .map((event, index) => ({ event, index }))
+      .sort((a, b) => b.event.timestamp.localeCompare(a.event.timestamp) || b.index - a.index || b.event.id.localeCompare(a.event.id))
+      .map(({ event }) => event);
   }
 
   queryEvents(filter: AuditFilter = {}): AuditQueryResult {
