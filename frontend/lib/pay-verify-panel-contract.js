@@ -12,6 +12,24 @@
 const TX_HASH_LENGTH = 64;
 const HEX_RE = /^[0-9a-fA-F]+$/;
 
+/**
+ * Lower-cased fragments that mean the verification service (API or Horizon)
+ * could not be reached, as opposed to the hash itself being rejected.
+ * `fetch failed` is what Node/undici throws; `failed to fetch` is the browser
+ * wording; `timed out` covers messages such as "Horizon service timed out".
+ */
+const NETWORK_ERROR_FRAGMENTS = Object.freeze([
+  'network',
+  'timeout',
+  'timed out',
+  'unavailable',
+  'fetch failed',
+  'failed to fetch',
+  'econnrefused',
+  'econnreset',
+  'enotfound',
+]);
+
 const VERIFY_ERRORS = Object.freeze({
   EMPTY: 'Transaction hash is required',
   WRONG_LENGTH: `Transaction hash must be exactly ${TX_HASH_LENGTH} characters`,
@@ -48,7 +66,7 @@ function classifyVerifyError(error) {
   if (!error) return VERIFY_ERRORS.VERIFY_FAILED;
   const msg = String(error?.message || error);
   const lc = msg.toLowerCase();
-  if (lc.includes('network') || lc.includes('timeout') || lc.includes('unavailable')) {
+  if (NETWORK_ERROR_FRAGMENTS.some((fragment) => lc.includes(fragment))) {
     return VERIFY_ERRORS.NETWORK;
   }
   return VERIFY_ERRORS.VERIFY_FAILED;
@@ -88,6 +106,7 @@ async function executeVerifyContract(deps, txHash) {
 module.exports = {
   TX_HASH_LENGTH,
   VERIFY_ERRORS,
+  NETWORK_ERROR_FRAGMENTS,
   validateTxHash,
   classifyVerifyError,
   executeVerifyContract,

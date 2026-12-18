@@ -1,9 +1,14 @@
 'use client';
 
-import { CheckCircle, XCircle, Clock, Loader2 } from 'lucide-react';
+import { CheckCircle, XCircle, Clock } from 'lucide-react';
 import { NETWORK_DISPLAY_NAME, getExplorerTransactionUrl } from '@/lib/stellar';
 import { statusText } from '@/lib/a11y';
-import { statusLabel } from '@/lib/invoice-status-label';
+import {
+  getStatusDisplayInfo,
+  getStatusAccessibilityAttrs,
+  shouldShowExplorerLink,
+  type PaymentStatusIcon,
+} from '@/lib/payment-status-contract';
 import { Boundary } from './Boundary';
 
 interface PaymentStatusProps {
@@ -14,63 +19,42 @@ interface PaymentStatusProps {
   compact?: boolean;
 }
 
+const STATUS_ICONS: Record<PaymentStatusIcon, typeof CheckCircle> = {
+  'check-circle': CheckCircle,
+  'x-circle': XCircle,
+  clock: Clock,
+};
+
+/*
+ * Contract (issue #168), shared with lib/payment-status-contract.js:
+ * - Title, colour, icon and terminal-state description come from
+ *   STATUS_DISPLAY, so the component and its regression tests cannot drift.
+ * - A status outside the known four (API drift, casing) renders the PENDING
+ *   treatment: it never claims a payment succeeded. The shared sr-only
+ *   wording still comes from `statusText`.
+ * - Compact mode carries no live-region semantics; the full card is a polite
+ *   atomic status region.
+ * - The explorer link renders only for a non-blank string txHash.
+ *
+ * Both the colour and the icon are decorative, and `statusText` supplies the
+ * wording so the dashboard badge and the pay-page dot say exactly the same
+ * thing. Colours sit a step darker (green-700, yellow-800) to clear 4.5:1 on
+ * white.
+ */
 function PaymentStatus({ status, txHash, compact = false }: PaymentStatusProps) {
-  const getStatusIcon = () => {
-    switch (status) {
-      case 'PAID':
-        return <CheckCircle className="w-16 h-16 text-green-700" aria-hidden="true" />;
-      case 'EXPIRED':
-        return <XCircle className="w-16 h-16 text-red-700" aria-hidden="true" />;
-      case 'CANCELLED':
-        return <XCircle className="w-16 h-16 text-gray-700" aria-hidden="true" />;
-      default:
-        return <Clock className="w-16 h-16 text-yellow-800" aria-hidden="true" />;
-    }
-  };
-
-  /*
-   * The heading and its colour used to be the only signal. Both the colour and
-   * the icon are now decorative, and `statusText` supplies the wording so the
-   * dashboard badge and the pay-page dot say exactly the same thing.
-   *
-   * Colours moved a step darker (green-600 to green-700, yellow-600 to
-   * yellow-800) because the originals sat between 2.9:1 and 3.4:1 on white.
-   */
-  const getStatusMessage = () => {
-    switch (status) {
-      case 'PAID':
-        return { title: 'Payment Successful!', color: 'text-green-700' };
-      case 'EXPIRED':
-        return {
-          title: 'Invoice Expired',
-          description: 'The payment window ended. This record remains available for reference.',
-          color: 'text-red-700',
-        };
-      case 'CANCELLED':
-        return {
-          title: 'Invoice Cancelled',
-          description: 'This invoice was cancelled by the seller. No payment can be accepted.',
-          color: 'text-gray-700',
-        };
-      default:
-        return { title: 'Waiting for Payment', color: 'text-yellow-800' };
-    }
-  };
-
-  const statusInfo = getStatusMessage();
+  const statusInfo = getStatusDisplayInfo(status);
+  const Icon = STATUS_ICONS[statusInfo.icon];
   const { label, description: sharedDescription } = statusText(status);
   const description = statusInfo.description ?? sharedDescription;
-  const badgeLabel = statusLabel(status);
+  const showExplorerLink = shouldShowExplorerLink(status, txHash);
 
   return (
     <div
       className={compact ? 'pay-status-compact text-center' : 'card text-center'}
-      role={compact ? undefined : 'status'}
-      aria-live={compact ? undefined : 'polite'}
-      aria-atomic={compact ? undefined : 'true'}
+      {...getStatusAccessibilityAttrs(compact)}
     >
       <div className="flex flex-col items-center gap-4">
-        {!compact && getStatusIcon()}
+        {!compact && <Icon className={`w-16 h-16 ${statusInfo.color}`} aria-hidden="true" />}
 
         <div>
           <h2 className={`text-2xl font-bold ${statusInfo.color}`}>
@@ -82,9 +66,9 @@ function PaymentStatus({ status, txHash, compact = false }: PaymentStatusProps) 
           <p className="sr-only">Invoice status: {label}.</p>
         </div>
 
-        {txHash && (
+        {showExplorerLink && txHash && (
           <a
-            href={getExplorerTransactionUrl(txHash)}
+            href={getExplorerTransactionUrl(txHash.trim())}
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-outline mt-4"

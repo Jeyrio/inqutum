@@ -1,9 +1,10 @@
 'use client';
 
-import { useRef, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Boundary } from './Boundary';
 import { PAY_FOCUS_IDS } from '@/lib/pay-status-a11y';
+import { classifyVerifyError } from '@/lib/pay-verify-panel-contract';
 
 interface PayVerifyPanelProps {
   txHash: string;
@@ -15,14 +16,40 @@ interface PayVerifyPanelProps {
   onVerify: () => Promise<boolean>;
 }
 
+/*
+ * Contract (issue #165), shared with lib/pay-verify-panel-contract.js:
+ * - Hash format and API rejections stay owned by the page (`error` prop), so
+ *   the wording matches the rest of the pay flow.
+ * - Degraded dependency: if onVerify throws or rejects instead of resolving
+ *   false, the panel classifies it (service unavailable vs. not verified),
+ *   shows it inline, and keeps the form usable. It never becomes an unhandled
+ *   rejection.
+ * - Any failure moves focus back to the hash input so the payer can retry.
+ * - A second submit while one is in flight is ignored, even before the parent
+ *   has flipped `verifying` (e.g. a fast double Enter).
+ * - Editing the hash clears the panel's own error.
+ */
 function PayVerifyPanel({ txHash, verifying, error, onChange, onVerify }: PayVerifyPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const inFlight = useRef(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const shownError = error ?? localError;
 
   // A form so Enter in the hash field submits, as it does in every other form.
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (verifying) return;
-    if (!(await onVerify())) inputRef.current?.focus();
+    if (verifying || inFlight.current) return;
+    inFlight.current = true;
+    setLocalError(null);
+    let verified = false;
+    try {
+      verified = await onVerify();
+    } catch (failure) {
+      setLocalError(classifyVerifyError(failure));
+    } finally {
+      inFlight.current = false;
+    }
+    if (!verified) inputRef.current?.focus();
   };
 
   return (
@@ -35,10 +62,13 @@ function PayVerifyPanel({ txHash, verifying, error, onChange, onVerify }: PayVer
             ref={inputRef}
             id={PAY_FOCUS_IDS.verifyInput}
             aria-label="Transaction hash"
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? `tx-hash-hint ${PAY_FOCUS_IDS.verifyError}` : 'tx-hash-hint'}
+            aria-invalid={Boolean(shownError)}
+            aria-describedby={shownError ? `tx-hash-hint ${PAY_FOCUS_IDS.verifyError}` : 'tx-hash-hint'}
             value={txHash}
-            onChange={(event) => onChange(event.target.value)}
+            onChange={(event) => {
+              setLocalError(null);
+              onChange(event.target.value);
+            }}
             maxLength={64}
             className="input flex-1"
           />
@@ -48,9 +78,9 @@ function PayVerifyPanel({ txHash, verifying, error, onChange, onVerify }: PayVer
             {verifying ? 'Verifying...' : 'Verify'}
           </button>
         </div>
-        {error && (
+        {shownError && (
           <p id={PAY_FOCUS_IDS.verifyError} className="field-error text-center mb-2">
-            {error}
+            {shownError}
           </p>
         )}
       </form>

@@ -69,6 +69,9 @@ export default function PaymentButton({
     useWalletStore();
   const paymentEpochRef = useRef(accountSwitchEpoch);
   const paymentAccountRef = useRef(publicKey);
+  // `loading` only updates on the next render, so two clicks in the same tick
+  // could both start a payment. The ref closes that window synchronously.
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (
@@ -91,6 +94,7 @@ export default function PaymentButton({
 
   const handlePayment = async () => {
     if (loading) return;
+    if (inFlightRef.current) return;
 
     const validation = validatePaymentRequest({
       destination,
@@ -110,6 +114,7 @@ export default function PaymentButton({
     paymentEpochRef.current = accountSwitchEpoch;
     paymentAccountRef.current = publicKey;
     const attemptEpoch = accountSwitchEpoch;
+    inFlightRef.current = true;
     setLoading(true);
     onStart?.();
 
@@ -199,7 +204,9 @@ export default function PaymentButton({
       }
 
       onSuccess?.(txHash);
-    } catch (error: any) {
+    } catch (error: unknown) {
+      // classifyPaymentError keeps string rejections (Freighter's usual shape)
+      // as well as Error messages, so the payer sees why the attempt failed.
       const { title, description, duration } = classifyPaymentError(error, assetCode);
       toast.error(title, {
         id: PAY_TOAST_ID,
@@ -208,6 +215,7 @@ export default function PaymentButton({
       });
       onError?.(title);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   };

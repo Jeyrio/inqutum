@@ -69,6 +69,8 @@ export { default as PayStatusRegion } from '@/components/PayStatusRegion';
 export { default as PaymentReceipt } from '@/components/PaymentReceipt';
 export { default as PaymentResultPanel } from '@/components/PaymentResultPanel';
 export { default as PaymentButton } from '@/components/PaymentButton';
+export { default as PayProofPanel } from '@/components/PayProofPanel';
+export { default as PayVerifyPanel } from '@/components/PayVerifyPanel';
 export { default as QRCodeDisplay } from '@/components/QRCodeDisplay';
 export { default as WalletConnect } from '@/components/WalletConnect';
 export { default as UserProfile } from '@/components/UserProfile';
