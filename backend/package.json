@@ -32,6 +32,7 @@
     "db:import": "tsx src/imports/import-cli.ts",
     "db:seed": "tsx src/db/seed.ts",
     "seed:fixtures": "tsx src/db/seed-fixtures-cli.ts",
+    "fixtures:rare-failure": "tsx scripts/validate-rare-failure-fixtures.ts",
     "diagnostics": "tsx ../scripts/diagnostics.ts",
     "evidence:pack": "tsx ../scripts/generate-evidence-pack.ts",
     "evidence:check": "tsx ../scripts/generate-evidence-pack.ts --check",
