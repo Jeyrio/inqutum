@@ -12,8 +12,11 @@
  *  - BoundedProjectionCache is an LRU-style cache with a hard maximum entry count.
  *  - Entries are stamped with the storage version they were derived from. An entry is
  *    stale when its recorded version no longer matches the current storage version.
- *  - invalidate(key) and invalidateAll() provide explicit invalidation; stale entries
- *    are never returned by get() and are evicted on access.
+ *  - invalidate(key), invalidatePrefix(prefix) and invalidateAll() provide explicit
+ *    invalidation; stale entries are never returned by get() and are evicted on access.
+ *  - An optional maxAgeMs TTL bounds how long an entry may be served when a write path
+ *    forgets to invalidate explicitly. inspectStale()/evictStale() surface these gaps
+ *    without mutating the cache.
  *  - Failures in a loader are not cached; retries re-invoke the loader.
  *
  * Operational edge cases / recovery:
@@ -95,22 +98,65 @@ export interface RepairExecutionEvidence {
   remainingAnomalies: number;
 }
 
+/** Construction options for {@link BoundedProjectionCache}. */
+export interface BoundedCacheOptions {
+  /** Hard upper bound on the number of retained entries. */
+  maxEntries: number;
+  /**
+   * Absolute time-to-live in milliseconds measured from insertion. This is a
+   * safety net for write paths that forget to invalidate explicitly; when unset
+   * entries only become stale through an explicit invalidation or version bump.
+   */
+  maxAgeMs?: number;
+  /** Injectable clock, primarily for deterministic tests. Defaults to `Date.now`. */
+  now?: () => number;
+}
+
+export type CacheStaleReason = 'VERSION_MISMATCH' | 'TTL_EXPIRED';
+
+/** Read-only description of a cache entry that would not be served. */
+export interface StaleCacheEntry<K> {
+  key: K;
+  version: number;
+  storedAt: number;
+  ageMs: number;
+  reason: CacheStaleReason;
+}
+
 /**
  * Bounded cache with explicit invalidation and stale detection.
  *
  * Entries carry the storage version they were derived from. A version mismatch marks
- * the entry stale: it is evicted and reported as a miss, never served.
+ * the entry stale: it is evicted and reported as a miss, never served. An optional
+ * `maxAgeMs` bounds how long an entry may be served even if no writer invalidated it.
  */
 export class BoundedProjectionCache<K, V> {
-  private readonly entries = new Map<K, { value: V; version: number }>();
-  // A generation prevents an in-flight load from resurrecting an invalidated entry.
-  private generation = 0;
-  private readonly inFlight = new Map<K, { version: number; generation: number; promise: Promise<V> }>();
+  private readonly entries = new Map<K, { value: V; version: number; storedAt: number }>();
+  // A per-key cancelled flag prevents an in-flight load from resurrecting an
+  // invalidated entry after it settles.
+  private readonly inFlight = new Map<K, { version: number; cancelled: boolean; promise: Promise<V> }>();
+  private readonly maxEntries: number;
+  private readonly maxAgeMs?: number;
+  private readonly now: () => number;
 
-  constructor(private readonly maxEntries: number) {
+  constructor(maxEntriesOrOptions: number | BoundedCacheOptions) {
+    const options: BoundedCacheOptions =
+      typeof maxEntriesOrOptions === 'number' ? { maxEntries: maxEntriesOrOptions } : maxEntriesOrOptions;
+    const { maxEntries, maxAgeMs, now } = options;
     if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
       throw new RangeError('maxEntries must be a positive integer');
     }
+    if (maxAgeMs !== undefined && (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0)) {
+      throw new RangeError('maxAgeMs must be a positive finite number');
+    }
+    this.maxEntries = maxEntries;
+    this.maxAgeMs = maxAgeMs;
+    this.now = now ?? Date.now;
+  }
+
+  /** True when the recorded insertion age exceeds the configured TTL. */
+  private isExpired(entry: { storedAt: number }): boolean {
+    return this.maxAgeMs !== undefined && this.now() - entry.storedAt > this.maxAgeMs;
   }
 
   get size(): number {
@@ -118,12 +164,13 @@ export class BoundedProjectionCache<K, V> {
   }
 
   /**
-   * Returns the cached value only if it matches currentVersion. Stale entries are evicted.
+   * Returns the cached value only if it matches currentVersion and has not exceeded
+   * `maxAgeMs`. Stale/expired entries are evicted and reported as a miss.
    */
   get(key: K, currentVersion: number): V | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
-    if (entry.version !== currentVersion) {
+    if (entry.version !== currentVersion || this.isExpired(entry)) {
       this.entries.delete(key);
       return undefined;
     }
@@ -142,7 +189,7 @@ export class BoundedProjectionCache<K, V> {
         this.entries.delete(oldest);
       }
     }
-    this.entries.set(key, { value, version });
+    this.entries.set(key, { value, version, storedAt: this.now() });
   }
 
   /**
@@ -153,40 +200,109 @@ export class BoundedProjectionCache<K, V> {
     const hit = this.get(key, currentVersion);
     if (hit !== undefined) return hit;
     const existing = this.inFlight.get(key);
-    if (existing && existing.version === currentVersion && existing.generation === this.generation) {
+    if (existing && existing.version === currentVersion && !existing.cancelled) {
       return existing.promise;
     }
-    const generation = this.generation;
+    const record: { version: number; cancelled: boolean; promise: Promise<V> } = {
+      version: currentVersion,
+      cancelled: false,
+      promise: undefined as unknown as Promise<V>,
+    };
     const promise = Promise.resolve().then(loader).then((value) => {
-      if (generation === this.generation && this.inFlight.get(key)?.promise === promise) {
+      if (!record.cancelled && this.inFlight.get(key) === record) {
         this.set(key, value, currentVersion);
       }
       return value;
     }).finally(() => {
-      if (this.inFlight.get(key)?.promise === promise) this.inFlight.delete(key);
+      if (this.inFlight.get(key) === record) this.inFlight.delete(key);
     });
-    this.inFlight.set(key, { version: currentVersion, generation, promise });
+    record.promise = promise;
+    this.inFlight.set(key, record);
     return promise;
   }
 
   /** Explicitly invalidates a single key. Returns true if an entry was removed. */
   invalidate(key: K): boolean {
-    this.generation++;
-    this.inFlight.delete(key);
+    const pending = this.inFlight.get(key);
+    if (pending) {
+      pending.cancelled = true;
+      this.inFlight.delete(key);
+    }
     return this.entries.delete(key);
+  }
+
+  /**
+   * Invalidates every entry whose string form starts with `prefix` (for example
+   * `seller:<id>:` for an aggregate view). In-flight loads for matching keys are
+   * cancelled so a load that started before invalidation cannot reinsert its
+   * now-outdated value; unrelated keys are untouched. Returns the number of cached
+   * entries removed.
+   */
+  invalidatePrefix(prefix: string): number {
+    let removed = 0;
+    for (const key of Array.from(this.entries.keys())) {
+      if (String(key).startsWith(prefix)) {
+        this.entries.delete(key);
+        removed++;
+      }
+    }
+    for (const key of Array.from(this.inFlight.keys())) {
+      if (String(key).startsWith(prefix)) {
+        const pending = this.inFlight.get(key);
+        if (pending) pending.cancelled = true;
+        this.inFlight.delete(key);
+      }
+    }
+    return removed;
   }
 
   /** Explicitly invalidates all entries. */
   invalidateAll(): void {
-    this.generation++;
+    for (const pending of this.inFlight.values()) pending.cancelled = true;
     this.inFlight.clear();
     this.entries.clear();
   }
 
-  /** Reports whether a key is present but stale for currentVersion, without evicting it. */
+  /**
+   * Reports whether a key is present but stale for currentVersion (version mismatch)
+   * or has exceeded `maxAgeMs`, without evicting it.
+   */
   isStale(key: K, currentVersion: number): boolean {
     const entry = this.entries.get(key);
-    return entry !== undefined && entry.version !== currentVersion;
+    if (entry === undefined) return false;
+    return entry.version !== currentVersion || this.isExpired(entry);
+  }
+
+  /**
+   * Read-only inspection of entries that would not be served. `currentVersions`
+   * supplies the authoritative version per key; keys it does not know about are
+   * still checked against the TTL. Used to surface invalidation gaps as
+   * STALE_CACHE_ENTRY evidence without mutating the cache.
+   */
+  inspectStale(
+    currentVersions: ReadonlyMap<K, number> | ((key: K) => number | undefined)
+  ): StaleCacheEntry<K>[] {
+    const stale: StaleCacheEntry<K>[] = [];
+    for (const [key, entry] of this.entries) {
+      const current =
+        typeof currentVersions === 'function' ? currentVersions(key) : currentVersions.get(key);
+      const ageMs = this.now() - entry.storedAt;
+      if (current !== undefined && entry.version !== current) {
+        stale.push({ key, version: entry.version, storedAt: entry.storedAt, ageMs, reason: 'VERSION_MISMATCH' });
+      } else if (this.isExpired(entry)) {
+        stale.push({ key, version: entry.version, storedAt: entry.storedAt, ageMs, reason: 'TTL_EXPIRED' });
+      }
+    }
+    return stale;
+  }
+
+  /** Evicts every entry reported stale by {@link inspectStale} and returns them. */
+  evictStale(
+    currentVersions: ReadonlyMap<K, number> | ((key: K) => number | undefined)
+  ): StaleCacheEntry<K>[] {
+    const stale = this.inspectStale(currentVersions);
+    for (const entry of stale) this.entries.delete(entry.key);
+    return stale;
   }
 }
 

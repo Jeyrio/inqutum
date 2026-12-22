@@ -6,12 +6,22 @@ import {
   DeadLetterForbiddenError,
   DeadLetterBatchSizeError,
   DeadLetterEmptyBatchError,
-  MAX_DEAD_LETTER_RETRY_BATCH,
 } from '../jobs/dead-letter-operator';
 import { auditStore } from '../audit/audit-service';
-import { apiFailure } from '../types/api';
+import { DOMAIN_ERROR_TAXONOMY } from '../errors/error-taxonomy';
+import { sendFailure } from '../types/api';
 
 const STATUSES: JobStatus[] = ['queued', 'running', 'succeeded', 'dead', 'cancelled'];
+
+/** Sends one failure as a problem-details document (issue #603). */
+function fail(req: Request, res: Response, status: number, code: string, message: string): void {
+  sendFailure(res, status, message, { code, correlationId: req.correlationId });
+}
+
+/** The operator's message names the actor, whose label holds a token prefix. */
+function forbidden(req: Request, res: Response, err: DeadLetterForbiddenError): void {
+  fail(req, res, 403, err.code, DOMAIN_ERROR_TAXONOMY[err.code].userSafeMessage);
+}
 
 export interface JobsRouterOptions {
   store: JobStore;
@@ -31,22 +41,12 @@ export function requireAdmin(adminToken?: string) {
   return (req: Request, res: Response, next: NextFunction) => {
     const token = adminToken ?? process.env.JOBS_ADMIN_TOKEN;
     if (!token) {
-      return res.status(403).json(
-        apiFailure('Job inspection is not enabled', {
-          code: 'JOBS_ADMIN_DISABLED',
-          correlationId: req.correlationId,
-        })
-      );
+      return fail(req, res, 403, 'JOBS_ADMIN_DISABLED', 'Job inspection is not enabled');
     }
     const header = req.header('authorization') ?? '';
     const provided = header.startsWith('Bearer ') ? header.slice(7) : '';
     if (!provided || !tokenMatches(provided, token)) {
-      return res.status(401).json(
-        apiFailure('Invalid or missing admin token', {
-          code: 'UNAUTHORIZED',
-          correlationId: req.correlationId,
-        })
-      );
+      return fail(req, res, 401, 'UNAUTHORIZED', 'Invalid or missing admin token');
     }
     next();
   };
@@ -81,6 +81,9 @@ function actorIdFromReq(req: Request): string {
  *   GET  /jobs/dead/:id         inspect one dead job (full error history)
  *   POST /jobs/dead/retry       body: { ids, dryRun? } batch retry
  *   POST /jobs/dead/retry-all   body: { type?, dryRun?, maxTotal? } bulk retry
+ *
+ * Every failure answered here is an RFC 7807 `application/problem+json` document
+ * whose `code` is registered in DOMAIN_ERROR_TAXONOMY (issue #603).
  */
 export function createJobsRouter(options: JobsRouterOptions): Router {
   const router = Router();
@@ -102,12 +105,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
     try {
       const status = req.query.status as string | undefined;
       if (status && !STATUSES.includes(status as JobStatus)) {
-        return res.status(400).json(
-          apiFailure(`status must be one of ${STATUSES.join(', ')}`, {
-            code: 'INVALID_STATUS',
-            correlationId: req.correlationId,
-          })
-        );
+        return fail(req, res, 400, 'INVALID_STATUS', `status must be one of ${STATUSES.join(', ')}`);
       }
       const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '50'), 10) || 50, 1), 200);
       const offset = Math.max(parseInt(String(req.query.offset ?? '0'), 10) || 0, 0);
@@ -139,9 +137,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
       }
       const job = await options.store.get(req.params.id);
       if (!job) {
-        return res.status(404).json(
-          apiFailure('Job not found', { code: 'JOB_NOT_FOUND', correlationId: req.correlationId })
-        );
+        return fail(req, res, 404, 'JOB_NOT_FOUND', 'Job not found');
       }
       res.json({ success: true, data: view(job), correlationId: req.correlationId });
     } catch (err) {
@@ -151,14 +147,13 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
 
   router.post('/jobs/:id/retry', async (req, res, next) => {
     try {
+      // POST /jobs/dead/retry is the batch endpoint registered below.
+      if (req.params.id === 'dead') {
+        return next();
+      }
       const job = await options.store.requeueDead(req.params.id, new Date());
       if (!job) {
-        return res.status(409).json(
-          apiFailure('Only dead-lettered jobs can be retried', {
-            code: 'JOB_NOT_DEAD',
-            correlationId: req.correlationId,
-          })
-        );
+        return fail(req, res, 409, 'JOB_NOT_DEAD', 'Only dead-lettered jobs can be retried');
       }
       auditStore.recordEvent({
         action: 'MAINTAINER_ACTION',
@@ -178,17 +173,10 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
     try {
       const existing = await options.store.get(req.params.id);
       if (!existing) {
-        return res.status(404).json(
-          apiFailure('Job not found', { code: 'JOB_NOT_FOUND', correlationId: req.correlationId })
-        );
+        return fail(req, res, 404, 'JOB_NOT_FOUND', 'Job not found');
       }
       if (existing.status === 'succeeded') {
-        return res.status(409).json(
-          apiFailure('Succeeded jobs cannot be cancelled', {
-            code: 'JOB_ALREADY_COMPLETED',
-            correlationId: req.correlationId,
-          })
-        );
+        return fail(req, res, 409, 'JOB_ALREADY_COMPLETED', 'Succeeded jobs cannot be cancelled');
       }
       const rawReason =
         typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 255) : undefined;
@@ -202,12 +190,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
       }
 
       if (!job) {
-        return res.status(409).json(
-          apiFailure('Job cannot be cancelled in its current state', {
-            code: 'JOB_NOT_CANCELLABLE',
-            correlationId: req.correlationId,
-          })
-        );
+        return fail(req, res, 409, 'JOB_NOT_CANCELLABLE', 'Job cannot be cancelled in its current state');
       }
 
       auditStore.recordEvent({
@@ -258,9 +241,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
       });
     } catch (err) {
       if (err instanceof DeadLetterForbiddenError) {
-        return res.status(403).json(
-          apiFailure(err.message, { code: err.code, correlationId: req.correlationId })
-        );
+        return forbidden(req, res, err);
       }
       next(err);
     }
@@ -277,16 +258,12 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
     try {
       const job = await operator.inspectOne(req.params.id, actorIdFromReq(req));
       if (!job) {
-        return res.status(404).json(
-          apiFailure('Job not found', { code: 'JOB_NOT_FOUND', correlationId: req.correlationId })
-        );
+        return fail(req, res, 404, 'JOB_NOT_FOUND', 'Job not found');
       }
       res.json({ success: true, data: view(job), correlationId: req.correlationId });
     } catch (err) {
       if (err instanceof DeadLetterForbiddenError) {
-        return res.status(403).json(
-          apiFailure(err.message, { code: err.code, correlationId: req.correlationId })
-        );
+        return forbidden(req, res, err);
       }
       next(err);
     }
@@ -319,12 +296,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
         !Array.isArray(rawIds) ||
         rawIds.some((id) => typeof id !== 'string' || id.trim() === '')
       ) {
-        return res.status(400).json(
-          apiFailure('ids must be a non-empty array of non-empty strings', {
-            code: 'DEAD_LETTER_INVALID_IDS',
-            correlationId: req.correlationId,
-          })
-        );
+        return fail(req, res, 400, 'DEAD_LETTER_INVALID_IDS', 'ids must be a non-empty array of non-empty strings');
       }
       const ids = rawIds as string[];
       const dryRun = body.dryRun === true;
@@ -351,23 +323,13 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
       res.json({ success: true, data: result, correlationId: req.correlationId });
     } catch (err) {
       if (err instanceof DeadLetterForbiddenError) {
-        return res.status(403).json(
-          apiFailure(err.message, { code: err.code, correlationId: req.correlationId })
-        );
+        return forbidden(req, res, err);
       }
       if (err instanceof DeadLetterEmptyBatchError) {
-        return res.status(400).json(
-          apiFailure(err.message, { code: err.code, correlationId: req.correlationId })
-        );
+        return fail(req, res, 400, err.code, err.message);
       }
       if (err instanceof DeadLetterBatchSizeError) {
-        return res.status(400).json(
-          apiFailure(err.message, {
-            code: err.code,
-            correlationId: req.correlationId,
-            remediation: [`Split the request into batches of at most ${MAX_DEAD_LETTER_RETRY_BATCH} ids`],
-          })
-        );
+        return fail(req, res, 400, err.code, err.message);
       }
       next(err);
     }
@@ -398,12 +360,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
       if (body.maxTotal !== undefined) {
         const parsed = parseInt(String(body.maxTotal), 10);
         if (!Number.isInteger(parsed) || parsed < 1) {
-          return res.status(400).json(
-            apiFailure('maxTotal must be a positive integer', {
-              code: 'DEAD_LETTER_INVALID_MAX_TOTAL',
-              correlationId: req.correlationId,
-            })
-          );
+          return fail(req, res, 400, 'DEAD_LETTER_INVALID_MAX_TOTAL', 'maxTotal must be a positive integer');
         }
         maxTotal = parsed;
       }
@@ -433,9 +390,7 @@ export function createJobsRouter(options: JobsRouterOptions): Router {
       res.json({ success: true, data: result, correlationId: req.correlationId });
     } catch (err) {
       if (err instanceof DeadLetterForbiddenError) {
-        return res.status(403).json(
-          apiFailure(err.message, { code: err.code, correlationId: req.correlationId })
-        );
+        return forbidden(req, res, err);
       }
       next(err);
     }

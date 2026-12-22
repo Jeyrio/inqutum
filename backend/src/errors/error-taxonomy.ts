@@ -305,6 +305,18 @@ export const DOMAIN_ERROR_TAXONOMY: Record<string, DomainErrorDefinition> = {
       'Omit the status parameter entirely to list every invoice.',
     ],
   },
+  INVALID_REJECTIONS: {
+    code: 'INVALID_REJECTIONS',
+    category: 'VALIDATION',
+    httpStatus: 400,
+    retryable: false,
+    userSafeMessage: 'rejections must be a non-negative integer',
+    recoveryAction: 'Send rejections as a whole number of 0 or more, or omit it.',
+    remediation: [
+      'Set the rejections query parameter to a whole number of 0 or more.',
+      'Omit the parameter to assess the invoice with no recorded rejections.',
+    ],
+  },
   INVALID_CURSOR: {
     code: 'INVALID_CURSOR',
     category: 'VALIDATION',
@@ -773,6 +785,66 @@ export const DOMAIN_ERROR_TAXONOMY: Record<string, DomainErrorDefinition> = {
     remediation: [
       'Check the job status; it is not dead yet.',
       'Wait for automatic retries to exhaust, then retry this action.',
+    ],
+  },
+  DEAD_LETTER_INVALID_IDS: {
+    code: 'DEAD_LETTER_INVALID_IDS',
+    category: 'VALIDATION',
+    httpStatus: 400,
+    retryable: false,
+    userSafeMessage: 'ids must be a non-empty array of non-empty strings',
+    recoveryAction: 'Send the job ids as a JSON array of non-empty strings.',
+    remediation: [
+      'List dead jobs with GET /api/jobs/dead and copy their ids.',
+      'Resend the request with a body such as { "ids": ["<job id>"] }.',
+    ],
+  },
+  DEAD_LETTER_EMPTY_BATCH: {
+    code: 'DEAD_LETTER_EMPTY_BATCH',
+    category: 'VALIDATION',
+    httpStatus: 400,
+    retryable: false,
+    userSafeMessage: 'No job ids given',
+    recoveryAction: 'Name at least one dead job id, or use the retry-all endpoint.',
+    remediation: [
+      'Add at least one dead job id to ids and resend.',
+      'To requeue every dead job, call POST /api/jobs/dead/retry-all with dryRun first.',
+    ],
+  },
+  DEAD_LETTER_BATCH_TOO_LARGE: {
+    code: 'DEAD_LETTER_BATCH_TOO_LARGE',
+    category: 'VALIDATION',
+    httpStatus: 400,
+    retryable: false,
+    userSafeMessage: 'Too many job ids in one retry batch',
+    recoveryAction: 'Split the ids into batches of at most 100 and retry each batch.',
+    remediation: [
+      'Split ids into batches of at most 100.',
+      'Send the batches one at a time; no job in the refused batch was changed.',
+    ],
+  },
+  DEAD_LETTER_INVALID_MAX_TOTAL: {
+    code: 'DEAD_LETTER_INVALID_MAX_TOTAL',
+    category: 'VALIDATION',
+    httpStatus: 400,
+    retryable: false,
+    userSafeMessage: 'maxTotal must be a positive integer',
+    recoveryAction: 'Send maxTotal as a whole number of 1 or more, or omit it.',
+    remediation: [
+      'Set maxTotal to a positive whole number to cap how many jobs are requeued.',
+      'Omit maxTotal to process every dead job; preview with dryRun first.',
+    ],
+  },
+  DEAD_LETTER_FORBIDDEN: {
+    code: 'DEAD_LETTER_FORBIDDEN',
+    category: 'AUTHORIZATION',
+    httpStatus: 403,
+    retryable: false,
+    userSafeMessage: 'You are not permitted to manage dead-letter jobs',
+    recoveryAction: 'Ask a maintainer with dead-letter access to perform this action.',
+    remediation: [
+      'Confirm the admin token in use belongs to a maintainer with dead-letter access.',
+      'Ask that maintainer to inspect or retry the jobs; no job was changed.',
     ],
   },
   JOB_ALREADY_COMPLETED: {
