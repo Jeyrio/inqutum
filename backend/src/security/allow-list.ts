@@ -591,7 +591,7 @@ export interface ContentTypePolicy {
 
 /**
  * Enforces a strict default-deny MIME Content-Type allow-list with charset check.
- * Rejects wildcards (`*/*`), missing headers, and disallowed charsets. O(1).
+ * Rejects wildcard media types, missing headers, and disallowed charsets. O(1).
  */
 export function checkContentType(
   headerValue: unknown,

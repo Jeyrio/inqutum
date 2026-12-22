@@ -10,8 +10,8 @@ The **Stale Projection Detection & Repair Service** (Issue #269) introduces acti
 Read projections that are held in memory are backed by a **bounded cache** with the following properties:
 
 - **Bounded size**: the cache holds at most `maxEntries` entries. When a new entry would exceed the bound, the least-recently-used entry is evicted. Eviction is never a correctness event: an evicted projection is simply re-derived from authoritative storage on the next read.
-- **Explicit invalidation**: every write path that changes an invoice (status transition, attribute edit, deletion) invalidates the corresponding cache key *before* returning to the caller. Invalidation is by key (`invoice:<id>`) or by prefix (`seller:<id>:`) for aggregate views.
-- **Stale detection**: each cache entry records the storage `version` (or `updatedAt` high-water mark) it was derived from. On read, an entry whose recorded version is older than the last known authoritative version for that key is treated as stale: it is not served, it is evicted, and the read falls through to storage. Staleness is also bounded by a configurable `maxAgeMs` TTL as a safety net for writes that bypass explicit invalidation.
+- **Explicit invalidation**: every write path that changes an invoice (status transition, attribute edit, deletion) invalidates the corresponding cache key *before* returning to the caller. Invalidation is by key (`invalidate('invoice:<id>')`), by prefix (`invalidatePrefix('seller:<id>:')`) for aggregate/tenant views, or in full (`invalidateAll()`).
+- **Stale detection**: each cache entry records the storage `version` (or `updatedAt` high-water mark) it was derived from. On read, an entry whose recorded version is older than the last known authoritative version for that key is treated as stale: it is not served, it is evicted, and the read falls through to storage. Staleness is also bounded by a configurable `maxAgeMs` TTL as a safety net for writes that bypass explicit invalidation. `inspectStale()` exposes these entries (as `VERSION_MISMATCH` / `TTL_EXPIRED`) without mutating the cache, and `evictStale()` removes them. Construction options are documented in [CACHE_INVALIDATION_HARDENING.md](CACHE_INVALIDATION_HARDENING.md).
 
 ## Drift Classification & Severity Model
 
@@ -65,9 +65,11 @@ All stale-projection endpoints are admin-authenticated via `JOBS_ADMIN_TOKEN`. R
 
 The following behaviors are covered by automated tests:
 - LRU eviction keeps the cache at or below `maxEntries`.
-- Explicit invalidation by key and by prefix removes the affected entries and no others.
-- A cache entry with an older recorded version than storage is not served and is reported as `STALE_CACHE_ENTRY`.
+- Explicit invalidation by key and by prefix removes the affected entries and no others (tenant/authorization scope is preserved).
+- A cache entry with an older recorded version than storage is not served and is reported as `STALE_CACHE_ENTRY` through `inspectStale()`.
 - Entries past `maxAgeMs` are not served.
+- Loader failures are not cached and retries re-invoke the loader; an invalidated in-flight load cannot reinsert.
+- Covered by `backend/tests/bounded-cache-invalidation.test.ts` and `backend/tests/bounded-cache-invalidation-hardening.test.ts`.
 - Detection and repair endpoints return `401` without a token and `403` with a wrong token.
 - Storage failure during detection returns `503` and performs no mutation.
 - Repeating a repair produces no additional changes.
