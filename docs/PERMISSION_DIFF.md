@@ -3,6 +3,8 @@
 ## Overview & Goal
 Modifications to roles, permissions, or system business policies carry high operational and security risk. Granting unintended administrative capabilities can cause privilege escalation, while accidental permission revocations can break active user workflows. The Permission-Diff Report Engine generates structured preview reports highlighting added capabilities, revoked permissions, privilege escalation risks, and breaking changes before changes are committed.
 
+> For the operator-facing, read-only preview CLI (normal, failure, retry/idempotency and authorization paths, plus exit codes), see [PERMISSION_DIFF_PREVIEW.md](PERMISSION_DIFF_PREVIEW.md).
+
 ---
 
 ## Capabilities & Analysis
