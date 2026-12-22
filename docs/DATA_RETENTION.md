@@ -9,6 +9,8 @@ enough for audits and support without accumulating indefinitely.
 - **Tests:** `backend/tests/data-retention.test.ts`, plus sensitive-metadata
   enforcement in `backend/tests/sensitive-metadata-retention.test.ts`
 - **Field-level metadata retention:** [METADATA_MINIMIZATION.md](METADATA_MINIMIZATION.md)
+- **Apply verification:** [RETENTION_DELETION_VERIFICATION.md](RETENTION_DELETION_VERIFICATION.md)
+- **Enforcement verification (read-only, `retention.verify`):** [RETENTION_ENFORCEMENT_VERIFICATION.md](RETENTION_ENFORCEMENT_VERIFICATION.md)
 
 ## The problem this solves
 

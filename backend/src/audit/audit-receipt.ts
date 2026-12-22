@@ -48,10 +48,22 @@ export type AuditReceiptVerification =
   | { valid: true; claims: AuditReceiptClaims }
   | { valid: false; reason: 'malformed' | 'signature' | 'mismatch' };
 
+export type AuditReceiptErrorCode = 'RECEIPT_KEY_INVALID' | 'RECEIPT_KEY_MISSING' | 'RECEIPT_EVENT_NOT_FOUND' | 'RECEIPT_FORBIDDEN';
+
+const RECEIPT_HTTP_STATUS: Record<AuditReceiptErrorCode, number> = {
+  RECEIPT_KEY_INVALID: 503,
+  RECEIPT_KEY_MISSING: 503,
+  RECEIPT_EVENT_NOT_FOUND: 404,
+  RECEIPT_FORBIDDEN: 403,
+};
+
 export class AuditReceiptError extends Error {
-  constructor(public readonly code: 'RECEIPT_KEY_INVALID', message: string) {
+  readonly httpStatus: number;
+
+  constructor(public readonly code: AuditReceiptErrorCode, message: string) {
     super(message);
     this.name = 'AuditReceiptError';
+    this.httpStatus = RECEIPT_HTTP_STATUS[code];
   }
 }
 
@@ -154,4 +166,33 @@ export function verifyAuditReceipt(token: string, key: string, event?: AuditEven
  */
 export function disclosedReceiptFor(receipt: string | null, event: AuditEvent, requesterId: string): string | null {
   return receipt !== null && requesterId !== '' && event.actor.id === requesterId ? receipt : null;
+}
+
+/** Audit actions whose events are administrative changes and may carry a receipt (#592). */
+export const RECEIPT_ELIGIBLE_ACTIONS: ReadonlySet<string> = new Set(['CONFIG_CHANGED']);
+
+/**
+ * Re-issues the receipt for a recorded administrative change (#592): the retry
+ * path when the original response was lost, or when an emergency disable's
+ * evidence was queued and flushed later. Signing is deterministic, so the
+ * result is byte-identical to the receipt issued at the time of the change.
+ *
+ * Authorization: only the actor the change is attributed to receives it, the
+ * same rule as `disclosedReceiptFor`. Changes attributed to `system` (the
+ * automatic guardrail) are never disclosed this way; verify those by event id.
+ */
+export function reissueAuditReceipt(event: AuditEvent | null, key: string | null, requesterId: string): string {
+  if (key === null) {
+    throw new AuditReceiptError('RECEIPT_KEY_MISSING', `${RECEIPT_KEY_ENV} is not set, so receipts cannot be issued by this instance`);
+  }
+  if (!event || !RECEIPT_ELIGIBLE_ACTIONS.has(event.action)) {
+    // Same answer for "missing" and "not an administrative change", so the
+    // endpoint cannot be used to probe which event ids exist.
+    throw new AuditReceiptError('RECEIPT_EVENT_NOT_FOUND', 'No retained administrative change has that audit event id');
+  }
+  const receipt = disclosedReceiptFor(signAuditReceipt(event, key), event, requesterId);
+  if (receipt === null || event.actor.type === 'system') {
+    throw new AuditReceiptError('RECEIPT_FORBIDDEN', 'Receipts are disclosed only to the actor the change is attributed to');
+  }
+  return receipt;
 }

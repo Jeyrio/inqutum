@@ -29,7 +29,7 @@ const sequenceParam = (value: unknown): number | undefined | null => {
  *   POST   /ops/ledger/prune   { throughSequence, confirmHash }
  *   POST   /ops/ledger/reseal  { actorId, reason }
  *
- *   GET    /ops/rollouts
+ *   GET    /ops/rollouts/staged                   (#609: GET /ops/rollouts is the #256 guard list)
  *   PUT    /ops/rollouts/:flag                    { percentage, expectedVersion, reason, requestId? } + X-Capability-Token
  *   POST   /ops/rollouts/:flag/emergency-disable  { actorId, reason }   (no capability: never delayed)
  *   DELETE /ops/rollouts/:flag/kill-switch        { expectedVersion, reason, requestId? } + X-Capability-Token
@@ -116,7 +116,10 @@ export function registerGovernanceRoutes(router: Router, options: GovernanceRout
 
   // -- Feature rollout guardrails (#309) -------------------------------------
 
-  router.get('/ops/rollouts', admin, (req, res) => {
+  // GET /ops/rollouts is owned by the guarded-rollout list (#256), which the
+  // ops router registers first, so a snapshot mounted there was unreachable.
+  // The staged-rollout snapshot lives on its own path (#609).
+  router.get('/ops/rollouts/staged', admin, (req, res) => {
     res.json({ success: true, data: rollout.snapshot(), correlationId: req.correlationId });
   });
 

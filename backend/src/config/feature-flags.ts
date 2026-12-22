@@ -95,26 +95,46 @@ export function environmentFeatureValue(flag: FeatureFlag, env: RuntimeEnvironme
 }
 
 /**
+ * Where a flag's state is read from. Every field defaults to the process
+ * state above; tests and the rollout guard inject their own.
+ */
+export interface FeatureFlagSources {
+  env?: RuntimeEnvironment;
+  overrides?: Pick<typeof featureFlagOverrides, 'get'>;
+  killSwitches?: Pick<typeof featureFlagKillSwitches, 'isEngaged'>;
+  rollouts?: Pick<typeof featureFlagRollouts, 'get'>;
+}
+
+/**
+ * The single evaluation order every caller shares (#609):
+ *
+ *   kill switch (safe default) > runtime override > staged rollout > environment
+ *
+ * With a subject, a partial staged rollout enables a stable share of subjects.
+ * Without one, it counts as off until it reaches 100%.
+ */
+export function evaluateFeatureFlag(flag: FeatureFlag, subjectKey?: string, sources: FeatureFlagSources = {}): boolean {
+  if ((sources.killSwitches ?? featureFlagKillSwitches).isEngaged(flag)) return FEATURE_FLAGS[flag].safeDefault;
+  const override = (sources.overrides ?? featureFlagOverrides).get(flag);
+  if (override !== undefined) return override;
+  const percentage = (sources.rollouts ?? featureFlagRollouts).get(flag);
+  if (percentage !== undefined) {
+    return subjectKey === undefined || subjectKey === '' ? percentage >= 100 : rolloutBucket(flag, subjectKey) < percentage * 100;
+  }
+  return environmentFeatureValue(flag, sources.env ?? process.env);
+}
+
+/**
  * Without a subject, a partial rollout counts as off: only 100% enables the
  * flag. Use `isFeatureEnabledFor` where a subject is available.
  */
 export function isFeatureEnabled(flag: FeatureFlag, env: RuntimeEnvironment = process.env): boolean {
-  if (killSwitches.has(flag)) return FEATURE_FLAGS[flag].safeDefault;
-  const override = runtimeOverrides.get(flag);
-  if (override !== undefined) return override;
-  const percentage = rolloutPercentages.get(flag);
-  if (percentage !== undefined) return percentage >= 100;
-  return environmentFeatureValue(flag, env);
+  return evaluateFeatureFlag(flag, undefined, { env });
 }
 
 /** Like `isFeatureEnabled`, but a partial rollout enables the flag for a stable share of subjects. */
 export function isFeatureEnabledFor(flag: FeatureFlag, subjectKey: string, env: RuntimeEnvironment = process.env): boolean {
-  if (killSwitches.has(flag)) return FEATURE_FLAGS[flag].safeDefault;
-  const override = runtimeOverrides.get(flag);
-  if (override !== undefined) return override;
-  const percentage = rolloutPercentages.get(flag);
-  if (percentage !== undefined) return rolloutBucket(flag, subjectKey) < percentage * 100;
-  return environmentFeatureValue(flag, env);
+  return evaluateFeatureFlag(flag, subjectKey, { env });
 }
 
 /** Effective state of every flag, reported by /api/health for rollout checks. */

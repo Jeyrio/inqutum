@@ -224,12 +224,13 @@ cursor. These semantics are pinned by
 | `GET` | `/api/ops/config` | `admin` | 200, 401, 403 | Effective runtime configuration, its version and the source of each value. |
 | `PUT` | `/api/ops/config/feature-flags/:flag` | `admin` + capability | 200, 400, 401, 403, 404, 409, 503 | Set or clear a feature-flag override. Writes audit evidence first. |
 | `POST` | `/api/ops/audit-receipts/verify` | `admin` | 200, 400, 401, 403, 404, 503 | Verify a signed audit receipt for an administrative change, optionally against its stored audit event by id. |
+| `POST` | `/api/ops/audit-receipts/reissue` | `admin` + capability | 200, 400, 401, 403, 404, 409, 503 | Re-issue the signed receipt for a recorded administrative change, only to the actor it is attributed to. See [SIGNED_ADMIN_RECEIPTS.md](SIGNED_ADMIN_RECEIPTS.md). |
 | `GET` | `/api/ops/ledger` | `admin` | 200, 401, 403 | Tamper-evident ledger status: head, anchor, compromised flag and deferred events. See [EVENT_LEDGER.md](EVENT_LEDGER.md). |
 | `GET` | `/api/ops/ledger/verify` | `admin` | 200, 401, 403, 409 | Verify the ledger hash chain. 409 marks it compromised and refuses appends. |
 | `GET` | `/api/ops/ledger/export` | `admin` | 200, 400, 401, 403 | Export ledger entries (`json` or `ndjson`) with anchor and head for offline verification. Raw document. |
 | `POST` | `/api/ops/ledger/prune` | `admin` | 200, 400, 401, 403, 409, 503 | Drop archived entries up to `throughSequence`; needs the `confirmHash` of that entry. |
 | `POST` | `/api/ops/ledger/reseal` | `admin` | 200, 400, 401, 403, 409 | Reseal a compromised ledger with a `LEDGER_RESEALED` entry, then backfill deferred events. |
-| `GET` | `/api/ops/rollouts` | `admin` | 200, 401, 403 | Rollout state, kill switches, health and guardrails for every feature flag. See [FEATURE_ROLLOUT.md](FEATURE_ROLLOUT.md). |
+| `GET` | `/api/ops/rollouts/staged` | `admin` | 200, 401, 403 | Staged rollout state, kill switches, health and guardrails for every feature flag. See [FEATURE_ROLLOUT.md](FEATURE_ROLLOUT.md). |
 | `PUT` | `/api/ops/rollouts/:flag` | `admin` + capability | 200, 400, 401, 403, 404, 409, 422, 503 | Ramp a rollout percentage within the guardrails. Writes audit evidence first. |
 | `POST` | `/api/ops/rollouts/:flag/emergency-disable` | `admin` | 200, 400, 401, 403, 404 | Engage the kill switch: the flag falls back to its safe default. Idempotent; no capability, so it is never delayed. |
 | `DELETE` | `/api/ops/rollouts/:flag/kill-switch` | `admin` + capability | 200, 400, 401, 403, 404, 409, 503 | Clear the kill switch and restart the rollout at 0%. |

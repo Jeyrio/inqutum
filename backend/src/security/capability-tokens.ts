@@ -56,6 +56,12 @@ export const SENSITIVE_ACTIONS = {
     maxTtlMs: 15 * 60_000,
     maxUses: 1,
   },
+  'audit.receipt.reissue': {
+    description: 'Re-issue the signed receipt for one recorded administrative change (target: audit event id). Subject must be the actor the change is attributed to.',
+    defaultTtlMs: 5 * 60_000,
+    maxTtlMs: 15 * 60_000,
+    maxUses: 1,
+  },
   'ops.event_replay.apply': {
     description: 'Apply a versioned event replay or rollback against a live projection (target: projection name)',
     defaultTtlMs: 5 * 60_000,

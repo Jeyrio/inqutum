@@ -20,7 +20,7 @@
 
 import { Request, Response, NextFunction } from 'express';
 import { performance } from 'perf_hooks';
-import { sanitizeObject } from '../security/redaction';
+import { redactSensitiveText, sanitizeObject } from '../security/redaction';
 import {
   CORRELATION_ID_HEADER,
   normalizeCorrelationId,
@@ -243,6 +243,9 @@ export class MetricsRegistry {
       timestamp: new Date().toISOString(),
       level: result === 'failure' ? 'warn' : 'info',
       ...entry,
+      // error_code comes from `error.code`, which a library or a caller can
+      // fill with arbitrary text; it reaches the console verbatim (#467).
+      error_code: entry.error_code === undefined ? undefined : redactSensitiveText(String(entry.error_code)),
       metadata: sanitizeForLogging(entry.metadata),
     };
 
@@ -255,7 +258,7 @@ export class MetricsRegistry {
       const tag = result === 'success' ? '⚡' : '⚠️';
       console.log(
         `${tag} [${logEntry.timestamp}] [${logEntry.correlation_id}] ${entry.operation} (${entry.actor_type}) -> ${entry.result} (${latency_ms.toFixed(1)}ms)${
-          error_code ? ` [code: ${error_code}]` : ''
+          logEntry.error_code ? ` [code: ${logEntry.error_code}]` : ''
         }`
       );
     }

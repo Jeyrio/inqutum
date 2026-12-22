@@ -510,6 +510,22 @@ export const DOMAIN_EVENT_CONTRACTS: readonly DomainEventContract[] = [
     consumers: [{ component: 'job worker', file: 'src/db/retention-sweep.ts', marker: 'worker.register(RETENTION_SWEEP_JOB', onFailure: 'retry_then_dead_letter' }],
   },
   {
+    name: 'retention.verify',
+    channel: 'job',
+    version: 1,
+    status: 'no_producer',
+    description: 'Read-only retention enforcement verification (#595). Handler is registered by registerRetentionVerificationJob; no scheduler enqueues it yet.',
+    requiredFields: JOB_ENVELOPE,
+    optionalFields: [
+      { path: 'payload.data.graceDays', type: 'number' },
+      { path: 'payload.data.tables', type: 'object' },
+      { path: 'payload.data.sampleLimit', type: 'number' },
+      { path: 'payload.data.priorSweeps', type: 'object' },
+    ],
+    producers: [],
+    consumers: [{ component: 'job worker', file: 'src/db/retention-enforcement.ts', marker: 'worker.register(RETENTION_VERIFY_JOB', onFailure: 'retry_then_dead_letter' }],
+  },
+  {
     name: 'projections.reconcile',
     channel: 'job',
     version: 1,

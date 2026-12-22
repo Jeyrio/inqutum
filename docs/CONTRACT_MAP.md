@@ -81,6 +81,7 @@ Every job carries `id, type, payload.version, payload.data`. Consumers are `retr
 | `projections.reconcile` | active | Detect only. Opt in with `RECONCILIATION_INTERVAL_MS`. Only the embedded worker runs it (see `RECONCILIATION.md`). |
 | `records.resumable-repair` | **no_producer** | A handler is registered, but `/ops/repair-records` runs the service inline. |
 | `retention.sweep` | **no_producer** | A handler is registered, but no scheduler enqueues it. |
+| `retention.verify` | **no_producer** | Read-only enforcement verification (#595). A handler is registered, but no scheduler enqueues it. |
 | `authorizations.cleanup-stale` | **no_producer** | A handler is registered when `cleanupStaleAuthorizations` is wired. Nothing schedules it yet. Applies unless `payload.data.dryRun` is `true`. |
 
 ## Known gaps (found while building the map)

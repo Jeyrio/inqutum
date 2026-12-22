@@ -114,7 +114,7 @@ import { ReconciliationError, ReconciliationService } from '../ops/reconciliatio
 import { EventLedger, eventLedger } from '../audit/event-ledger';
 import { FeatureRolloutController, featureRollout } from '../config/feature-rollout';
 import { registerGovernanceRoutes } from './governance.routes';
-import { verifyAuditReceipt, receiptKeyFromEnv, RECEIPT_KEY_ENV } from '../audit/audit-receipt';
+import { AuditReceiptError, reissueAuditReceipt, verifyAuditReceipt, receiptKeyFromEnv, RECEIPT_KEY_ENV } from '../audit/audit-receipt';
 import {
   InvariantMonitorService,
   UnauthorizedInvariantMonitorError,
@@ -1003,7 +1003,10 @@ export function createOpsRouter(options: OpsRouterOptions): Router {
         return fail(res, req, 503, 'RECEIPT_KEY_MISSING', `${RECEIPT_KEY_ENV} is not set, so receipts cannot be verified by this instance`);
       }
       const eventId = typeof req.body?.auditEventId === 'string' && req.body.auditEventId !== '' ? req.body.auditEventId : null;
-      const event = eventId ? auditStore.getAuditEvents({ limit: 500 }).events.find((e) => e.id === eventId) ?? null : null;
+      // O(1) lookup over every retained event (#592). The previous lookup
+      // called a method the store does not have, so any request naming an
+      // auditEventId failed with a 500.
+      const event = eventId ? auditStore.getEventById(eventId) : null;
       if (eventId && !event) {
         return fail(res, req, 404, 'RECEIPT_EVENT_NOT_FOUND', 'No retained audit event has that id');
       }
@@ -1015,6 +1018,36 @@ export function createOpsRouter(options: OpsRouterOptions): Router {
       });
     } catch (err) {
       next(err);
+    }
+  });
+
+  // -- Signed audit receipt reissue (#592) -----------------------------------
+  // Retry path for a lost receipt: the response of a change was dropped, or an
+  // emergency disable's evidence was queued and flushed later. Needs a
+  // capability (action audit.receipt.reissue, target = audit event id) whose
+  // subject is the actor the change is attributed to; anyone else gets 403.
+  // The capability is released on refusal, so a fixed request can reuse it.
+  router.post('/ops/audit-receipts/reissue', admin, needCapabilities, async (req, res, next) => {
+    try {
+      const auditEventId = typeof req.body?.auditEventId === 'string' ? req.body.auditEventId.trim() : '';
+      if (!auditEventId) {
+        return fail(res, req, 400, 'INVALID_RECEIPT_VERIFICATION', 'auditEventId (the id of a recorded administrative change) is required');
+      }
+      let key: string | null;
+      try {
+        key = receiptKeyFromEnv(options.receiptEnv ?? process.env);
+      } catch {
+        return fail(res, req, 503, 'RECEIPT_KEY_INVALID', 'The audit receipt signing key is configured but invalid; receipts cannot be issued');
+      }
+      const receipt = await capabilities!.use(
+        req.header('x-capability-token'),
+        { action: 'audit.receipt.reissue', target: auditEventId },
+        (claims) => reissueAuditReceipt(auditStore.getEventById(auditEventId), key, claims.subject)
+      );
+      res.json({ success: true, data: { auditEventId, receipt }, correlationId: req.correlationId });
+    } catch (err) {
+      if (err instanceof AuditReceiptError) return fail(res, req, err.httpStatus, err.code, err.message);
+      knownError(req, res, err, next);
     }
   });
 

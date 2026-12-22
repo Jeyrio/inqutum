@@ -22,8 +22,10 @@ export const SECRET_KEY_PATTERN = /\bS[A-Z0-9]{55}\b/g;
 export const BEARER_TOKEN_PATTERN = /Bearer\s+([A-Za-z0-9\-._~+/]+=*)/gi;
 export const PRIVATE_KEY_BLOCK_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]+-----END [A-Z ]*PRIVATE KEY-----/g;
 export const URL_CREDENTIAL_PATTERN = /(:\/\/[^:/\s]+:)[^@\s]+(@)/g;
-export const KEY_VALUE_SECRET_PATTERN = /((?:password|secret|apiKey|api_secret|auth_token|access_token|private_key|privatekey)\s*[=:]\s*)(?!\[REDACTED|S\[REDACTED)[^\s,;&"']+/gi;
-export const PASSWORD_FIELD_PATTERN = /"?(password|secret|apiKey|api_secret|auth_token|access_token|private_key|privatekey)"?\s*:\s*"[^"]+"/gi;
+// `api[_-]?key` also covers the snake_case and kebab-case spellings
+// (`api_key=`, `api-key:`), which the original `apiKey` alone missed (#467).
+export const KEY_VALUE_SECRET_PATTERN = /((?:password|secret|api[_-]?key|api_secret|auth_token|access_token|refresh_token|private_key|privatekey)\s*[=:]\s*)(?!\[REDACTED|S\[REDACTED)[^\s,;&"']+/gi;
+export const PASSWORD_FIELD_PATTERN = /"?(password|secret|api[_-]?key|api_secret|auth_token|access_token|refresh_token|private_key|privatekey)"?\s*:\s*"[^"]+"/gi;
 
 export const SENSITIVE_KEY_SUBSTRINGS = [
   'secret',

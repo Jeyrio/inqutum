@@ -53,10 +53,9 @@ re-run, but that decision belongs to an operator who has read the error.
 ## Edge cases
 
 - **Plan-to-delete drift.** The plan is built in one read and the deletes run
-  later. A row that becomes `PAID` or settlement-linked between the two is not
-  re-checked and can be deleted. Narrow the window by running the sweep in
-  off-peak hours, or add a settlement guard to each DELETE. Neither is in this
-  change.
+  later. Since #595, each DELETE re-checks protection, so a row that becomes
+  `PAID`, settlement-linked or held in between is not deleted, and the sweep
+  rolls back. See [RETENTION_ENFORCEMENT_VERIFICATION.md](RETENTION_ENFORCEMENT_VERIFICATION.md).
 - **Batch cap.** `batchSize` applies per table. With a cap, `deletionVerified`
   means every batch that was attempted was verified. It does not mean every
   eligible row was removed. Use `result.eligible` against `result.deleted` to

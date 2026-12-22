@@ -22,6 +22,15 @@
  *      all deletes run in one transaction. Each table's DELETE must remove
  *      exactly the planned rows, and a follow-up SELECT must find none of them
  *      still present. Any mismatch rolls the whole sweep back.
+ *
+ * Issue #595 closes the plan-to-delete window:
+ *
+ *   6. Protection re-checked at delete time. Each DELETE carries the table's
+ *      protection predicate (`DELETE_GUARDS`), so a row that became PAID,
+ *      settlement-linked or held after planning is not deleted. The row count
+ *      then differs from the plan, which fails verification and rolls the
+ *      sweep back; the next run re-plans. See retention-enforcement.ts for the
+ *      read-only verifier that proves the policy is enforced afterwards.
  */
 
 import { createHash } from 'node:crypto';
@@ -64,6 +73,21 @@ export interface SweepOptions {
 }
 
 const DEFAULT_BATCH_SIZE = 1_000;
+
+/**
+ * Protection predicates appended to each DELETE (#595). They repeat, inside
+ * the delete itself, the rules `classifyRecord` applied at planning time, so
+ * drift between plan and delete fails closed instead of deleting a protected
+ * row. A table without a guard has no row-level protection beyond its class.
+ */
+export const DELETE_GUARDS: Readonly<Record<string, string>> = {
+  invoices:
+    `AND status <> 'PAID'` +
+    ` AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.invoice_id = "invoices".id)` +
+    ` AND COALESCE(metadata->>'legal_hold', 'false') <> 'true'` +
+    ` AND COALESCE(metadata->>'under_dispute', 'false') <> 'true'` +
+    ` AND COALESCE(metadata->>'under_audit', 'false') <> 'true'`,
+};
 
 /** Columns selected per table, so a plan can be built without loading the world. */
 const SELECT_COLUMNS: Record<string, string> = {
@@ -227,11 +251,15 @@ async function applyDeletes(
       // Bound the blast radius: never delete more than one batch per table.
       const ids = entries.slice(0, batchSize).map((e) => e.record.id);
 
-      const { rowCount } = await db.query(`DELETE FROM "${table}" WHERE id = ANY($1::uuid[])`, [ids]);
+      const guard = DELETE_GUARDS[table] ? ` ${DELETE_GUARDS[table]}` : '';
+      const { rowCount } = await db.query(`DELETE FROM "${table}" WHERE id = ANY($1::uuid[])${guard}`, [ids]);
       const reported = rowCount ?? ids.length;
       if (reported !== ids.length) {
         throw new RetentionVerificationError(
-          `${table}: planned ${ids.length} row(s), database reported ${reported} deleted`
+          `${table}: planned ${ids.length} row(s), database reported ${reported} deleted` +
+            (reported < ids.length && guard
+              ? ' (a planned row may have become protected since planning; re-run to re-plan)'
+              : '')
         );
       }
 

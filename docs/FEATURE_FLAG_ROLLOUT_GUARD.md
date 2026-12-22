@@ -46,7 +46,9 @@ If any check fails, the status is `rollback_unverified` and each check carries a
 
 - **Audit store unavailable at start.** 503 `ROLLOUT_AUDIT_UNAVAILABLE`. Nothing starts.
 - **Audit store unavailable at automatic rollback.** The rollout stays `active` and the next outcome retries the rollback. Use the kill switch below in the meantime.
-- **Kill switch.** A runtime override of `false` (`PUT /api/ops/config/feature-flags/:flag`, audited) disables the flag for every subject, cohort included, immediately.
+- **Kill switch.** A runtime override of `false` (`PUT /api/ops/config/feature-flags/:flag`, audited) disables the flag for every subject, cohort included, immediately. So does the staged-rollout kill switch (`POST /api/ops/rollouts/:flag/emergency-disable`, #609), which wins over everything.
+- **Another owner (#609).** Start returns `409 ROLLOUT_CONFLICT` while a staged rollout percentage is configured ([FEATURE_ROLLOUT.md](FEATURE_ROLLOUT.md)), and `409 ROLLOUT_KILLED` while the kill switch is engaged. Nothing is written, and the start can be retried once the other owner lets go.
+- **No guarded rollout active.** `isEnabledFor(flag, subject)` evaluates exactly like `isFeatureEnabledFor`, so a staged percentage reaches the payment call site.
 - **Flag already on.** 409 `ROLLOUT_BASELINE_ENABLED`. There is nothing to roll out, and rolling back would not return to `false`.
 - **Env var changed mid-rollout.** Rollback reports `rollback_unverified` with `effective_value_is_baseline` and `subjects_on_baseline` failing. Restore the env var (or clear the override), restart if needed, then call `/verify`. The status becomes `rolled_back` once every check passes.
 - **Too few samples.** No action until `minSamples` outcomes are in the window. That prevents rollback on one unlucky request.

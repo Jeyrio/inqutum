@@ -10,6 +10,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { createHash } from 'node:crypto';
 import { sanitizeForLogging } from '../observability/telemetry';
+import { redactSensitiveText } from '../security/redaction';
 import { getCorrelationId } from '../observability/correlation';
 import { eventLedger, type EventLedger } from './event-ledger';
 
@@ -172,13 +173,16 @@ export class MemoryAuditStore {
         type: input.actor.type,
         id: input.actor.id,
         ip: input.actor.ip,
-        userAgent: input.actor.userAgent,
+        // Free text from the caller: a pasted token or seed must never reach
+        // the audit export (#467). Redaction runs before hashing, so the chain
+        // covers exactly what is stored.
+        userAgent: input.actor.userAgent === undefined ? undefined : redactSensitiveText(input.actor.userAgent),
       },
       scope: {
         entityType: input.scope.entityType,
         entityId: input.scope.entityId,
       },
-      reason: input.reason,
+      reason: input.reason === undefined ? undefined : redactSensitiveText(input.reason),
       beforeState: input.beforeState ? sanitizeForLogging(input.beforeState) : null,
       afterState: input.afterState ? sanitizeForLogging(input.afterState) : null,
       metadata: input.metadata ? sanitizeForLogging(input.metadata) : undefined,
@@ -225,6 +229,11 @@ export class MemoryAuditStore {
     this.ledger?.mirrorAuditEvent(event);
 
     return event;
+  }
+
+  /** One retained event by id, or null when it was never recorded or has been evicted. O(1). */
+  getEventById(id: string): AuditEvent | null {
+    return this.eventsById.get(id) ?? null;
   }
 
   getEventsByEntity(entityId: string): AuditEvent[] {
@@ -341,7 +350,15 @@ export function exportAuditEvents(events: AuditEvent[], format: 'json' | 'ndjson
       'Reason',
       'Correlation ID',
     ];
-    const escapeCsv = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    // Every cell is quoted, redacted and formula-neutralised (#467): audit
+    // exports are opened in spreadsheets by maintainers, and a reason such as
+    // `=HYPERLINK(...)` must stay text. Events recorded before redaction at
+    // write time existed are scrubbed here as well.
+    const escapeCsv = (val: any) => {
+      let text = redactSensitiveText(String(val ?? ''));
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
 
     const rows = events.map((e) => [
       escapeCsv(e.id),

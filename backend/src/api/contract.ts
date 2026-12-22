@@ -900,6 +900,15 @@ export const API_CONTRACT: ContractEndpoint[] = [
     responses: [200, 400, 401, 403, 404, 503],
   },
   {
+    method: 'POST',
+    path: '/api/ops/audit-receipts/reissue',
+    group: 'admin',
+    surfaces: PG_ONLY,
+    auth: 'admin',
+    summary: 'Re-issue the signed receipt for a recorded administrative change to the actor it is attributed to. Also needs X-Capability-Token.',
+    responses: [200, 400, 401, 403, 404, 409, 503],
+  },
+  {
     method: 'GET',
     path: '/api/ops/ledger',
     group: 'admin',
@@ -947,11 +956,11 @@ export const API_CONTRACT: ContractEndpoint[] = [
   },
   {
     method: 'GET',
-    path: '/api/ops/rollouts',
+    path: '/api/ops/rollouts/staged',
     group: 'admin',
     surfaces: PG_ONLY,
     auth: 'admin',
-    summary: 'Rollout state, kill switches, health and guardrails for every feature flag (#309).',
+    summary: 'Staged rollout state, kill switches, health and guardrails for every feature flag (#309, #609).',
     responses: [200, 401, 403],
   },
   {

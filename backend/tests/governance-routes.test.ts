@@ -75,6 +75,7 @@ describe('governance routes — ledger and rollouts (#250, #309)', () => {
       ['POST', '/ops/ledger/prune'],
       ['POST', '/ops/ledger/reseal'],
       ['GET', '/ops/rollouts'],
+      ['GET', '/ops/rollouts/staged'],
       ['PUT', `/ops/rollouts/${FLAG}`],
       ['POST', `/ops/rollouts/${FLAG}/emergency-disable`],
       ['DELETE', `/ops/rollouts/${FLAG}/kill-switch`],
@@ -135,7 +136,7 @@ describe('governance routes — ledger and rollouts (#250, #309)', () => {
   });
 
   it('clears the kill switch only with a capability and the current version', async () => {
-    const version = (await (await call('GET', '/ops/rollouts')).json()).data.flags.find((f: any) => f.flag === FLAG).version;
+    const version = (await (await call('GET', '/ops/rollouts/staged')).json()).data.flags.find((f: any) => f.flag === FLAG).version;
     const stale = await call(
       'DELETE',
       `/ops/rollouts/${FLAG}/kill-switch`,

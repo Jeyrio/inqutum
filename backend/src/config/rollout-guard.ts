@@ -24,7 +24,13 @@
  *  - A rollout can only start from a baseline of `false`: rolling out a flag
  *    that is already on everywhere is meaningless and would make rollback lie.
  *  - The global kill switch wins: a runtime override of `false` (admin config)
- *    disables the flag for every subject, cohort included.
+ *    or an engaged staged-rollout kill switch (#309, feature-rollout.ts)
+ *    disables the flag for every subject, cohort included (#609).
+ *  - One owner per flag (#609): a guarded rollout cannot start while a staged
+ *    rollout percentage is configured or the kill switch is engaged, and the
+ *    staged controller refuses to ramp while a guarded rollout is active.
+ *  - Outside an active guarded rollout, `isEnabledFor` evaluates exactly like
+ *    `isFeatureEnabledFor`, so the staged percentage applies at call sites.
  *  - State is process-local, like admin-config overrides. A restart drops any
  *    rollout and the environment value applies again, which is the rollback.
  *
@@ -34,9 +40,12 @@ import { createHash } from 'node:crypto';
 import { auditStore, type AuditEvent } from '../audit/audit-service';
 import {
   FEATURE_FLAGS,
-  environmentFeatureValue,
+  evaluateFeatureFlag,
+  featureFlagKillSwitches,
   featureFlagOverrides,
+  featureFlagRollouts,
   type FeatureFlag,
+  type FeatureFlagSources,
 } from './feature-flags';
 
 type RecordAudit = (event: Omit<AuditEvent, 'id' | 'timestamp'>) => AuditEvent;
@@ -99,6 +108,8 @@ export type RolloutGuardErrorCode =
   | 'ROLLOUT_ALREADY_ACTIVE'
   | 'ROLLOUT_BASELINE_ENABLED'
   | 'ROLLOUT_NOT_ACTIVE'
+  | 'ROLLOUT_KILLED'
+  | 'ROLLOUT_CONFLICT'
   | 'ROLLOUT_AUDIT_UNAVAILABLE';
 
 const HTTP_STATUS: Record<RolloutGuardErrorCode, number> = {
@@ -107,6 +118,8 @@ const HTTP_STATUS: Record<RolloutGuardErrorCode, number> = {
   ROLLOUT_ALREADY_ACTIVE: 409,
   ROLLOUT_BASELINE_ENABLED: 409,
   ROLLOUT_NOT_ACTIVE: 409,
+  ROLLOUT_KILLED: 409,
+  ROLLOUT_CONFLICT: 409,
   ROLLOUT_AUDIT_UNAVAILABLE: 503,
 };
 
@@ -142,6 +155,10 @@ interface ActiveRollout {
 export interface RolloutGuardOptions {
   recordAudit?: RecordAudit;
   overrides?: typeof featureFlagOverrides;
+  /** Staged-rollout kill switches (#309). Defaults to the process state. */
+  killSwitches?: Pick<typeof featureFlagKillSwitches, 'isEngaged'>;
+  /** Staged-rollout percentages (#309). Defaults to the process state. */
+  stagedRollouts?: Pick<typeof featureFlagRollouts, 'get'>;
   env?: RuntimeEnvironment;
   now?: () => Date;
 }
@@ -171,18 +188,38 @@ export class RolloutGuard {
     return this.options.env ?? process.env;
   }
 
-  /** Process-wide value ignoring any rollout: runtime override, else environment. */
-  baselineValue(flag: FeatureFlag): boolean {
-    return this.overrides.get(flag) ?? environmentFeatureValue(flag, this.env());
+  private sources(): FeatureFlagSources {
+    return {
+      env: this.env(),
+      overrides: this.overrides,
+      killSwitches: this.options.killSwitches ?? featureFlagKillSwitches,
+      rollouts: this.options.stagedRollouts ?? featureFlagRollouts,
+    };
+  }
+
+  private killed(flag: FeatureFlag): boolean {
+    return (this.options.killSwitches ?? featureFlagKillSwitches).isEngaged(flag);
   }
 
   /**
-   * The value a given subject is served. Identical to `isFeatureEnabled` when
-   * no rollout is active for the flag. O(1) plus one hash.
+   * Process-wide value ignoring any guarded rollout: the shared evaluation
+   * order without a subject (kill switch, override, staged rollout at 100%,
+   * environment).
+   */
+  baselineValue(flag: FeatureFlag): boolean {
+    return evaluateFeatureFlag(flag, undefined, this.sources());
+  }
+
+  /**
+   * The value a given subject is served. Identical to `isFeatureEnabledFor`
+   * (or `isFeatureEnabled` without a subject) when no guarded rollout is
+   * active for the flag. O(1) plus one hash.
    */
   isEnabledFor(flag: FeatureFlag, subject?: string): boolean {
+    // The staged kill switch wins over everything, cohort included (#609).
+    if (this.killed(flag)) return FEATURE_FLAGS[flag].safeDefault;
     const active = this.rollouts.get(flag);
-    if (!active || active.record.status !== 'active') return this.baselineValue(flag);
+    if (!active || active.record.status !== 'active') return evaluateFeatureFlag(flag, subject, this.sources());
     // Kill switch: an explicit runtime `false` disables the cohort too.
     if (this.overrides.get(flag) === false) return false;
     if (!subject) return active.record.baseline;
@@ -203,6 +240,16 @@ export class RolloutGuard {
     }
     if (this.rollouts.get(flag)?.record.status === 'active') {
       throw new RolloutGuardError('ROLLOUT_ALREADY_ACTIVE', `A rollout of "${flag}" is already active; roll it back or complete it first`);
+    }
+    if (this.killed(flag)) {
+      throw new RolloutGuardError('ROLLOUT_KILLED', `"${flag}" is disabled by its kill switch; clear it before starting a rollout`);
+    }
+    const staged = (this.options.stagedRollouts ?? featureFlagRollouts).get(flag);
+    if (staged !== undefined) {
+      throw new RolloutGuardError(
+        'ROLLOUT_CONFLICT',
+        `"${flag}" is under a staged rollout at ${staged}%; end it (percentage: null) before starting a guarded rollout`
+      );
     }
     const baseline = this.baselineValue(flag);
     if (baseline) {
@@ -392,6 +439,11 @@ export class RolloutGuard {
     active.record.status = 'completed';
     active.allow.clear();
     return this.get(flag)!;
+  }
+
+  /** True while a guarded rollout of `flag` is serving its cohort. */
+  isActive(flag: string): boolean {
+    return isFlag(flag) && this.rollouts.get(flag)?.record.status === 'active';
   }
 
   get(flag: FeatureFlag): RolloutRecord | null {
