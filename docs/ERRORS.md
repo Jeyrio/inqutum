@@ -72,7 +72,7 @@ regenerating fails `backend/tests/error-remediation.test.ts`.
 | `ASSET_MISMATCH` | 400 | SETTLEMENT | no | Pay with the designated asset. For non-native tokens, verify both asset code and issuer. | 1. Check the asset code and issuer on the invoice.<br>2. Select the matching asset in your wallet (both code and issuer must match) and repay. | |
 | `NETWORK_MISMATCH` | 400 | SETTLEMENT | no | Switch your Freighter wallet to the matching Stellar network (Testnet or Public). | 1. Open Freighter settings and select the network named on the invoice (Testnet or Public).<br>2. Resubmit the same transaction hash. | |
 
-### General API domain errors (12 codes)
+### General API domain errors (16 codes)
 
 | Code | HTTP | Category | Retryable | Recovery action | Remediation hints |
 | --- | --- | --- | --- | --- | --- |
@@ -80,9 +80,13 @@ regenerating fails `backend/tests/error-remediation.test.ts`.
 | `SELLER_REQUIRED` | 400 | AUTHORIZATION | no | Connect your Freighter wallet to supply the seller public key. | 1. Add ?sellerPublicKey=<G...> to the request, or connect Freighter so the UI supplies it.<br>2. Retry once the seller public key is present. | |
 | `INVALID_STATUS` | 400 | VALIDATION | no | Filter by PENDING, PAID, EXPIRED or CANCELLED, or omit status to list every invoice. | 1. Use one of PENDING, PAID, EXPIRED, CANCELLED as the status value.<br>2. Omit the status parameter entirely to list every invoice. | |
 | `INVALID_CURSOR` | 400 | VALIDATION | no | Drop the cursor and request the first page again. | 1. Remove the cursor parameter and request the first page.<br>2. Use the nextCursor value from the previous response instead of hand-editing it. | |
+| `INVALID_REJECTIONS` | 400 | VALIDATION | no | Send rejections as a whole number of 0 or more, or omit it. | 1. Set the rejections query parameter to a whole number of 0 or more.<br>2. Omit the parameter to assess the invoice with no recorded rejections. | |
 | `UNAUTHORIZED_SELLER` | 403 | AUTHORIZATION | no | Connect the Freighter wallet that created this invoice. | 1. Switch Freighter to the wallet that created the invoice.<br>2. Retry the action after the wallet is connected. | |
 | `INVOICE_NOT_FOUND` | 404 | NOT_FOUND | no | Check the invoice ID in the URL and ensure it has not been deleted. | 1. Check the invoice id in the URL for typos.<br>2. List your invoices from the dashboard to confirm it still exists. | |
 | `INVOICE_CANNOT_CANCEL` | 400 | LIFECYCLE | no | Invoices that are already paid or expired cannot be cancelled. | 1. Refresh the invoice to confirm its current status.<br>2. Take no further action if it is PAID or EXPIRED; only PENDING invoices can be cancelled. | |
+| `IMMUTABLE_FIELD_CONFLICT` | 400 | VALIDATION | no | Remove amount, asset, memo or payment fields from the edit and retry. | 1. Remove immutable settlement fields (amount, asset, memo, payment hash) from the request.<br>2. Resubmit editing only descriptive fields such as description or customer details. | |
+| `TERMINAL_STATUS_CONFLICT` | 409 | LIFECYCLE | no | Paid, cancelled or expired invoices are read-only; create a new invoice instead. | 1. Refresh the invoice to confirm its current status.<br>2. Create a new invoice for any further changes instead of editing a settled one. | |
+| `UNAUTHORIZED_EDIT` | 403 | AUTHORIZATION | no | Only the invoice seller can apply edits. | 1. Connect the wallet that created the invoice.<br>2. Retry the edit from the seller account that owns the invoice. | |
 | `CORS_ORIGIN_DENIED` | 403 | AUTHORIZATION | no | Configure the frontend origin in FRONTEND_URL environment variables. | 1. Add the frontend origin to the FRONTEND_URL environment variable.<br>2. Restart the backend and retry the request from the allowed origin. | |
 | `HORIZON_UNAVAILABLE` | 503 | NETWORK | yes | Stellar network is experiencing a transient delay. Please retry in a few seconds. | 1. Retry the request after a few seconds; Horizon outages are transient.<br>2. Check the Stellar status page before retrying again if the outage lasts. | |
 | `RATE_LIMITED` | 429 | RATE_LIMIT | yes | Wait a few seconds before retrying the operation. | 1. Wait for any Retry-After window before sending the next request.<br>2. Add exponential backoff to your client and reduce request frequency. | |
@@ -135,13 +139,18 @@ regenerating fails `backend/tests/error-remediation.test.ts`.
 | `NOT_RETRYABLE_STATE` | 409 | LIFECYCLE | no | Let the scheduler handle it, or dead-letter the job first. | 1. Check the job status shown in the message.<br>2. Wait for automatic retry, or move the job to the dead-letter state for a manual retry. | |
 | `NOT_FAILED` | 409 | LIFECYCLE | no | Only failed or dead-lettered jobs can be retried. | 1. Refresh the job state to confirm it failed.<br>2. Target a job that is failed or dead-lettered. | |
 
-### Job inspection & queue (3 codes)
+### Job inspection & queue (8 codes)
 
 | Code | HTTP | Category | Retryable | Recovery action | Remediation hints |
 | --- | --- | --- | --- | --- | --- |
 | `JOBS_UNAVAILABLE` | 503 | INTERNAL | no | Configure the job store (or use the server variant that includes it) before this endpoint. | 1. Provision the job store this deployment expects, or call the server variant that includes it.<br>2. Retry after the server reports the job store as available. | |
 | `JOB_NOT_FOUND` | 404 | NOT_FOUND | no | List jobs to get a current id; ids rotate when the queue is pruned. | 1. Call GET /api/jobs for live ids.<br>2. Check the id for truncation before retrying. | |
 | `JOB_NOT_DEAD` | 409 | LIFECYCLE | no | Wait for the retry budget to exhaust, or dead-letter the job first. | 1. Check the job status; it is not dead yet.<br>2. Wait for automatic retries to exhaust, then retry this action. | |
+| `DEAD_LETTER_INVALID_IDS` | 400 | VALIDATION | no | Send the job ids as a JSON array of non-empty strings. | 1. List dead jobs with GET /api/jobs/dead and copy their ids.<br>2. Resend the request with a body such as { "ids": ["<job id>"] }. | |
+| `DEAD_LETTER_EMPTY_BATCH` | 400 | VALIDATION | no | Name at least one dead job id, or use the retry-all endpoint. | 1. Add at least one dead job id to ids and resend.<br>2. To requeue every dead job, call POST /api/jobs/dead/retry-all with dryRun first. | |
+| `DEAD_LETTER_BATCH_TOO_LARGE` | 400 | VALIDATION | no | Split the ids into batches of at most 100 and retry each batch. | 1. Split ids into batches of at most 100.<br>2. Send the batches one at a time; no job in the refused batch was changed. | |
+| `DEAD_LETTER_INVALID_MAX_TOTAL` | 400 | VALIDATION | no | Send maxTotal as a whole number of 1 or more, or omit it. | 1. Set maxTotal to a positive whole number to cap how many jobs are requeued.<br>2. Omit maxTotal to process every dead job; preview with dryRun first. | |
+| `DEAD_LETTER_FORBIDDEN` | 403 | AUTHORIZATION | no | Ask a maintainer with dead-letter access to perform this action. | 1. Confirm the admin token in use belongs to a maintainer with dead-letter access.<br>2. Ask that maintainer to inspect or retry the jobs; no job was changed. | |
 
 ### Invoice & notification paths (6 codes)
 
@@ -317,6 +326,41 @@ additional `explanation` block with its own `reasonCode` and ordered
 [REJECTION_EXPLANATIONS.md](REJECTION_EXPLANATIONS.md). Their hints satisfy the
 same remediation intent through that contract; this catalog covers the shared
 failure envelope.
+
+## Job routes: problem details (issue #603)
+
+Every failure answered by the `/api/jobs` router is now an RFC 7807 document
+sent as `application/problem+json`, the same shape `sendFailure` already
+produces for the other routes.
+
+| Path | Example | `status` / `code` |
+| --- | --- | --- |
+| Normal | list, inspect, retry or cancel succeeds | 200, unchanged `application/json` success envelope |
+| Failure | unknown job id, invalid filter, invalid batch | 404 `JOB_NOT_FOUND`, 400 `INVALID_STATUS`, 400 `DEAD_LETTER_INVALID_IDS` |
+| Retry | job is not dead, batch is empty or too large | 409 `JOB_NOT_DEAD`, 400 `DEAD_LETTER_EMPTY_BATCH`, 400 `DEAD_LETTER_BATCH_TOO_LARGE` |
+| Authorization | routes disabled, wrong token, no dead-letter access | 403 `JOBS_ADMIN_DISABLED`, 401 `UNAUTHORIZED`, 403 `DEAD_LETTER_FORBIDDEN` |
+
+Edge cases:
+
+- **Unregistered codes become `INTERNAL_ERROR`.** `toProblemDetails` only emits
+  codes found in `DOMAIN_ERROR_TAXONOMY`. The `DEAD_LETTER_*` codes and
+  `INVALID_REJECTIONS` were missing from it, so register a new code there before using it in a route.
+- **`POST /api/jobs/dead/retry` was unreachable.** The single-job route
+  `/jobs/:id/retry` matched first with `id = "dead"` and answered
+  `JOB_NOT_DEAD`. It now falls through to the batch endpoint.
+- **A refused request changes nothing.** Validation and authorization run before
+  any job is requeued, so the corrected request can be sent as is.
+- **403 responses do not name the actor.** The internal actor label contains the
+  first characters of the admin token; clients get a fixed message instead.
+
+**Migration.** The body keeps every key the old envelope had (`success`,
+`error`, `code`, `category`, `retryable`, `recoveryAction`, `remediation`,
+`correlationId`, `timestamp`) and adds `type`, `title`, `status`, `detail` and
+`instance`. A client that compares `Content-Type` with `application/json`
+exactly must also accept `application/problem+json`.
+
+**Rollback.** Revert the change; there is no stored state to migrate. Clients
+that read only the original keys work against both versions.
 
 ## Recovery & rollback (contract 1.1.0)
 
