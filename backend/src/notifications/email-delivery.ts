@@ -523,10 +523,10 @@ export interface HttpApiTransportOptions {
   fetchImpl?: typeof fetch;
   providerName?: string;
   /**
-   * Strict outbound allow-list (#291). When set, the endpoint is checked when
-   * the transport is built and its resolved addresses before every send.
+   * Required outbound allow-list. The endpoint is checked when the transport
+   * is built and its resolved addresses before every send.
    */
-  allowList?: OutboundUrlPolicy & { lookup?: AddressLookup };
+  allowList: OutboundUrlPolicy & { lookup?: AddressLookup };
 }
 
 /** Transactional provider over HTTPS (no extra dependency required). */
@@ -534,24 +534,22 @@ export function createHttpApiTransport(options: HttpApiTransportOptions): EmailT
   const doFetch = options.fetchImpl ?? fetch;
   const allowList = options.allowList;
   // Fail at startup, not on the first customer email.
-  const endpoint = allowList ? checkOutboundUrl(options.endpoint, allowList) : null;
+  const endpoint = checkOutboundUrl(options.endpoint, allowList);
   return {
     name: options.providerName ?? 'http-api',
     async send(message: EmailMessage) {
-      if (endpoint) {
-        try {
-          await checkPublicDestination(endpoint.hostname, allowList?.lookup);
-        } catch (error) {
-          const violation = error as AllowListViolation;
-          // A DNS outage clears on its own; a private address is a misconfiguration.
-          const retryable = violation.code === 'DESTINATION_UNRESOLVABLE';
-          throw new EmailDeliveryError(violation.message, retryable ? 'transient' : 'config', {
-            retryable,
-            providerCode: violation.code,
-          });
-        }
+      try {
+        await checkPublicDestination(endpoint.hostname, allowList.lookup);
+      } catch (error) {
+        const violation = error as AllowListViolation;
+        // A DNS outage clears on its own; a private address is a misconfiguration.
+        const retryable = violation.code === 'DESTINATION_UNRESOLVABLE';
+        throw new EmailDeliveryError(violation.message, retryable ? 'transient' : 'config', {
+          retryable,
+          providerCode: violation.code,
+        });
       }
-      const response = await doFetch(options.endpoint, {
+      const response = await doFetch(endpoint.href, {
         method: 'POST',
         // A redirect would re-send the message body to a host nobody allow-listed.
         redirect: 'error',

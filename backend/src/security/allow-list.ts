@@ -23,6 +23,7 @@ export type AllowListCode =
   | 'URL_SCHEME_NOT_ALLOWED'
   | 'URL_CREDENTIALS_NOT_ALLOWED'
   | 'URL_PORT_NOT_ALLOWED'
+  | 'URL_POLICY_INVALID'
   | 'URL_HOST_NOT_ALLOWED'
   | 'DESTINATION_UNRESOLVABLE'
   | 'DESTINATION_NOT_PUBLIC'
@@ -51,13 +52,67 @@ export interface OutboundUrlPolicy {
 
 const stripTrailingDot = (host: string): string => (host.endsWith('.') ? host.slice(0, -1) : host);
 
+function normalizeHostRule(entry: unknown): string {
+  if (typeof entry !== 'string') {
+    throw new AllowListViolation('URL_POLICY_INVALID', 'Outbound URL allow-list entries must be host strings');
+  }
+  const raw = entry.toLowerCase();
+  const wildcard = raw.startsWith('*.');
+  const candidate = wildcard ? raw.slice(2) : raw;
+  const ipv6 = /^\[[0-9a-f:.]+\]$/.test(candidate) && isIP(candidate.slice(1, -1)) === 6;
+  if (
+    !candidate ||
+    candidate.includes('*') ||
+    /[\u0000-\u0020\u007F\\/@?#]/.test(candidate) ||
+    (candidate.includes(':') && !ipv6)
+  ) {
+    throw new AllowListViolation('URL_POLICY_INVALID', `Invalid outbound URL allow-list host: ${entry}`);
+  }
+
+  let url: URL;
+  try {
+    url = new URL(`https://${candidate}`);
+  } catch {
+    throw new AllowListViolation('URL_POLICY_INVALID', `Invalid outbound URL allow-list host: ${entry}`);
+  }
+
+  const host = stripTrailingDot(url.hostname.toLowerCase());
+  if (
+    !host ||
+    url.username ||
+    url.password ||
+    url.port ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash ||
+    (wildcard && isIP(host.replace(/^\[|\]$/g, '')) !== 0) ||
+    (!ipv6 && !isIP(host) && host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+  ) {
+    throw new AllowListViolation('URL_POLICY_INVALID', `Invalid outbound URL allow-list host: ${entry}`);
+  }
+  if (isIP(host) === 4 && candidate !== host) {
+    throw new AllowListViolation('URL_POLICY_INVALID', `IPv4 allow-list entries must use canonical notation: ${entry}`);
+  }
+
+  return `${wildcard ? '*.' : ''}${host}`;
+}
+
+function normalizeHostRules(policy: OutboundUrlPolicy): string[] {
+  if (!policy || !Array.isArray(policy.hosts)) {
+    throw new AllowListViolation('URL_POLICY_INVALID', 'An explicit outbound URL host allow-list is required');
+  }
+  return policy.hosts.map(normalizeHostRule);
+}
+
 function hostAllowed(hostname: string, hosts: readonly string[]): boolean {
   const host = stripTrailingDot(hostname.toLowerCase());
-  return hosts.some((entry) => {
-    const rule = stripTrailingDot(entry.trim().toLowerCase());
-    if (rule.startsWith('*.')) return host.endsWith(rule.slice(1));
-    return rule !== '' && host === rule;
-  });
+  return hosts.some((rule) => (rule.startsWith('*.') ? host.endsWith(rule.slice(1)) : host === rule));
+}
+
+/** Matches one hostname against the same exact-host / subdomain rules as outbound URL validation. */
+export function isOutboundHostAllowed(hostname: string, policy: OutboundUrlPolicy): boolean {
+  const host = normalizeHostRule(hostname);
+  return hostAllowed(host, normalizeHostRules(policy));
 }
 
 /**
@@ -65,12 +120,13 @@ function hostAllowed(hostname: string, hosts: readonly string[]): boolean {
  * O(H) in the number of allow-list entries; O(1) extra space.
  */
 export function checkOutboundUrl(value: unknown, policy: OutboundUrlPolicy): URL {
-  if (typeof value !== 'string' || /[\u0000-\u001F\u007F\s\\]/.test(value.trim()) || value.trim() === '') {
+  const hosts = normalizeHostRules(policy);
+  if (typeof value !== 'string' || /[\u0000-\u001F\u007F\s\\]/.test(value) || value === '') {
     throw new AllowListViolation('URL_INVALID', 'URL must be a non-empty string without whitespace or control characters');
   }
   let url: URL;
   try {
-    url = new URL(value.trim());
+    url = new URL(value);
   } catch {
     throw new AllowListViolation('URL_INVALID', 'URL could not be parsed');
   }
@@ -84,7 +140,7 @@ export function checkOutboundUrl(value: unknown, policy: OutboundUrlPolicy): URL
   if (url.port !== '') {
     throw new AllowListViolation('URL_PORT_NOT_ALLOWED', `URL port ${url.port} is not allowed; only the default https port is`);
   }
-  if (!hostAllowed(url.hostname, policy.hosts)) {
+  if (!hostAllowed(url.hostname, hosts)) {
     throw new AllowListViolation('URL_HOST_NOT_ALLOWED', `Host ${url.hostname} is not on the outbound allow-list`);
   }
   return url;

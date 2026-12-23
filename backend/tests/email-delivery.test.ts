@@ -26,6 +26,10 @@ const MESSAGE: EmailMessage = {
   text: 'You have received an invoice.',
   idempotencyKey: 'invoice:INV-1',
 };
+const HTTP_PROVIDER_ALLOW_LIST = {
+  hosts: ['api.example.com'],
+  lookup: async () => [{ address: '8.8.8.8' }],
+};
 
 function stubTransport(
   behaviour: (message: EmailMessage) => Promise<{ providerMessageId?: string }>
@@ -251,6 +255,7 @@ describe('Email delivery hardening (Issue #35)', () => {
         endpoint: 'https://api.example.com/send',
         token: 'token',
         from: 'billing@example.com',
+        allowList: HTTP_PROVIDER_ALLOW_LIST,
         fetchImpl: async () => new Response('nope', { status: 401 }),
       });
 
@@ -263,6 +268,7 @@ describe('Email delivery hardening (Issue #35)', () => {
         endpoint: 'https://api.example.com/send',
         token: 'token',
         from: 'billing@example.com',
+        allowList: HTTP_PROVIDER_ALLOW_LIST,
         fetchImpl: async () => new Response('slow down', { status: 429 }),
       });
 
@@ -275,6 +281,7 @@ describe('Email delivery hardening (Issue #35)', () => {
         endpoint: 'https://api.example.com/send',
         token: 'token',
         from: 'billing@example.com',
+        allowList: HTTP_PROVIDER_ALLOW_LIST,
         fetchImpl: async () => Response.json({ id: 'prov_http' }),
       });
 

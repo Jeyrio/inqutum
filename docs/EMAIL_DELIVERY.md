@@ -15,7 +15,7 @@ interface with two adapters:
 
 | Adapter | Use when | Dependencies |
 | --- | --- | --- |
-| `createHttpApiTransport({ endpoint, token, from })` | You use a transactional provider's HTTPS API (Resend, Postmark, SendGrid, Mailgun) | none — plain `fetch` |
+| `createHttpApiTransport({ endpoint, token, from, allowList })` | You use a transactional provider's HTTPS API (Resend, Postmark, SendGrid, Mailgun) | none — plain `fetch` |
 | `createSmtpTransport(client)` | You already run an SMTP relay with a nodemailer-compatible client | your existing client |
 
 Until one is constructed, the service uses `disabledTransport`, which fails with
@@ -83,6 +83,8 @@ const transport = createHttpApiTransport({
   endpoint: 'https://api.<provider>.com/v1/messages',
   token: process.env.EMAIL_API_TOKEN!,   // secret store, never committed
   from: 'Quittance <billing@mail.example.com>',
+  // Exact provider host; the HTTP transport refuses to start without a host policy.
+  allowList: { hosts: ['api.<provider>.com'] },
 });
 
 export const emailService = new EmailDeliveryService({
@@ -91,6 +93,13 @@ export const emailService = new EmailDeliveryService({
   retryDelayMs: 250,
 });
 ```
+
+The provider hostname must be explicitly allow-listed. The transport checks the
+endpoint at construction and re-resolves it before each send; DNS failures are
+retryable, while private/non-public resolutions fail closed and require
+operator correction. Redirects are disabled. See
+[`ALLOW_LIST_VALIDATION.md`](./ALLOW_LIST_VALIDATION.md) for wildcard rules and
+the DNS-rebinding limitation.
 
 ## 4. What the freelancer sees
 
