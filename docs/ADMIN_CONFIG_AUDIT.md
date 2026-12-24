@@ -11,8 +11,14 @@ already evaluated on every check.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/api/ops/config` | admin | Version, plus each flag's effective value, `source` (`override` or `environment`) and `override`. |
+| `GET` | `/api/ops/config` | admin | Version, plus each flag's effective value, `source` (`override`, `environment` or `kill_switch`), `override` and `killSwitch`. |
 | `PUT` | `/api/ops/config/feature-flags/:flag` | admin + `X-Capability-Token` ([capabilities](CAPABILITY_TOKENS.md), action `config.feature_flag.set`, target = flag) | Set (`true`/`false`) or clear (`null`) an override. |
+| `POST` | `/api/ops/config/feature-flags/:flag/kill-switch` | admin only | Emergency stop (#609). Body `{ "actorId", "reason" }`. |
+| `DELETE` | `/api/ops/config/feature-flags/:flag/kill-switch` | admin + `X-Capability-Token` (action `config.feature_flag.kill_switch.clear`, target = flag) | Clear the kill switch. Body `{ "reason", "expectedVersion" }`. |
+| `POST` | `/api/ops/config/evidence/flush` | admin | Retry evidence queued by a stop during an audit outage. 503 while any remains. |
+
+Every applied change also returns a signed `receipt`
+([SIGNED_ADMIN_RECEIPTS.md](SIGNED_ADMIN_RECEIPTS.md)).
 
 Request body:
 
@@ -64,6 +70,41 @@ or export it with `GET /api/audit/export?action=CONFIG_CHANGED&format=csv`.
 | Response lost after success | retry → 409 `CAPABILITY_ALREADY_USED` | used | Confirm with `GET /api/ops/config` (version advanced) or find your `capabilityId` in the audit events. |
 | Missing admin token / capability / wrong scope | 401 / 401 / 403 | not reserved | See [CAPABILITY_TOKENS.md](CAPABILITY_TOKENS.md). |
 
+## Kill switch (#609)
+
+A normal override change needs a capability and the current version. That is
+right for planned changes, but it means a concurrent change or a slow approval
+can delay an emergency stop. The kill switch is the guardrail for that case.
+
+Precedence on every check (`isFeatureEnabled`):
+
+```
+kill switch engaged  -> safe default (always off today)
+else runtime override -> override value
+else                  -> environment / safe default
+```
+
+| Property | Behaviour |
+| --- | --- |
+| Who | Anyone with the admin token. `actorId` names the person and is recorded. |
+| Never delayed | No capability, no `expectedVersion`. It still moves the version, so concurrent writers see a conflict and re-read. |
+| Idempotent | Pressing it again returns `changed: false`. No event is written and the first stop is kept. |
+| Audit outage | **The stop still applies.** Evidence is queued (`evidenceRecorded: false`). Flush it with `POST /api/ops/config/evidence/flush` once the store is back. |
+| Clearing | Needs a capability, the current `expectedVersion` and a reason. Evidence is written first. Refused with `503` while stop evidence is still queued, and with `409 KILL_SWITCH_NOT_ENGAGED` when nothing is engaged. The flag returns to its override if one is set, otherwise to the environment. |
+| Overrides while stopped | Allowed and recorded, but the flag stays at its safe default until the kill switch is cleared. |
+| Rollout guard | A rollout cannot start while the flag is stopped (`409 ROLLOUT_KILLED`). An active rollout is rolled back on its next `evaluate` (trigger `KILL_SWITCH`) and its pre-rollout override is restored, so clearing the kill switch never silently resumes it. See [ROLLOUT_GUARD.md](ROLLOUT_GUARD.md). |
+| Restart | The kill switch is process-local, like overrides. Make a stop durable by setting the environment variable off. |
+| Several instances | Engage it on every instance, or change the environment variable. |
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
+  -d '{"actorId":"oncall-bob","reason":"Incident 51: wrong settlements"}' \
+  $API/api/ops/config/feature-flags/paymentAmountTolerance/kill-switch
+```
+
+The stored kill-switch reason is redacted, because the snapshot serves it
+([REDACTION.md](REDACTION.md)).
+
 ## Rollback
 
 Rollback is a forward change, so history is never rewritten:
@@ -99,5 +140,13 @@ F declared flags. Space is O(F) overrides.
 ## Tests
 
 ```bash
-cd backend && node --import tsx --test tests/admin-config-audit.test.ts
+cd backend && node --import tsx --test tests/admin-config-audit.test.ts tests/feature-kill-switch-guardrails.test.ts tests/signed-admin-receipts.test.ts
 ```
+
+## Migration (#592, #609)
+
+- Additive. `FeatureFlagState` gains `killSwitch`, and `source` may be
+  `kill_switch`. `ConfigChangeResult` gains `receipt` and `evidenceRecorded`.
+- **Production:** without a valid `AUDIT_RECEIPT_SIGNING_KEY`, override changes
+  and kill-switch clears are refused (503). Emergency stops are not. Set the key
+  before deploying.

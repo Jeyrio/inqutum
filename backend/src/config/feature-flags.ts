@@ -43,6 +43,26 @@ export const featureFlagOverrides = {
   },
 };
 
+/**
+ * Emergency kill switches (#609). Written only by AdminConfigService
+ * (`engageKillSwitch` / `clearKillSwitch`). An engaged kill switch forces the
+ * flag to its safe default ahead of every other source:
+ *
+ *   kill switch (safe default) > runtime override > environment / safe default
+ *
+ * Process-local like overrides; a restart clears it and the environment
+ * applies again, so make an emergency stop durable in the environment.
+ */
+const killSwitches = new Set<FeatureFlag>();
+
+export const featureFlagKillSwitches = {
+  isEngaged: (flag: FeatureFlag): boolean => killSwitches.has(flag),
+  set: (flag: FeatureFlag, engaged: boolean): void => {
+    if (engaged) killSwitches.add(flag);
+    else killSwitches.delete(flag);
+  },
+};
+
 /** The value the environment (or the safe default) gives a flag, ignoring runtime overrides. */
 export function environmentFeatureValue(flag: FeatureFlag, env: RuntimeEnvironment = process.env): boolean {
   const definition: FlagDefinition = FEATURE_FLAGS[flag];
@@ -53,6 +73,7 @@ export function environmentFeatureValue(flag: FeatureFlag, env: RuntimeEnvironme
 }
 
 export function isFeatureEnabled(flag: FeatureFlag, env: RuntimeEnvironment = process.env): boolean {
+  if (killSwitches.has(flag)) return FEATURE_FLAGS[flag].safeDefault;
   return runtimeOverrides.get(flag) ?? environmentFeatureValue(flag, env);
 }
 

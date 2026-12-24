@@ -26,6 +26,7 @@ import {
 import { evaluatePolicyDryRun, parsePolicyDryRunRequest, PolicyDryRunError } from '../domain/policy-dry-run';
 import { loadPolicy } from '../domain/policy';
 import { CapabilityError, CapabilityTokenService, capabilityServiceFromEnv } from '../security/capability-tokens';
+import { AuditReceiptError, RECEIPT_KEY_ENV, receiptKeyFromEnv, reissueAuditReceipt, verifyAuditReceipt } from '../audit/audit-receipt';
 import { AdminConfigError, AdminConfigService, adminConfig } from '../config/admin-config';
 import { RolloutGuard, RolloutGuardError, metricsSignalSource } from '../ops/rollout-guard';
 import { staleProjectionService } from '../ops/stale-projections.service';
@@ -115,6 +116,8 @@ export interface OpsRouterOptions {
   adminConfig?: AdminConfigService;
   /** Feature-flag rollout guard (#256). Defaults to one over the process config and metrics. */
   rollouts?: RolloutGuard;
+  /** Environment read for the audit receipt signing key (#592). Defaults to process.env. */
+  receiptEnv?: Record<string, string | undefined>;
   /** Search-index event replay (#290). Defaults to the live index and audit trail. */
   replay?: ProjectionReplayService;
   /** Resumable record repair service for orphaned and inconsistent records. */
@@ -887,6 +890,107 @@ export function createOpsRouter(options: OpsRouterOptions): Router {
       );
       res.json({ success: true, data: result, correlationId: req.correlationId });
     } catch (err) {
+      knownError(req, res, err, next);
+    }
+  });
+
+  // -- Feature-flag kill switch (#609) ----------------------------------------
+  // Engaging needs only the admin token: no capability and no version, so a
+  // conflicting change or a slow approval can never delay an emergency stop.
+  // Clearing is deliberate: capability, current version and a reason.
+
+  router.post('/ops/config/feature-flags/:flag/kill-switch', admin, (req, res, next) => {
+    try {
+      const result = config.engageKillSwitch({
+        flag: req.params.flag,
+        reason: req.body?.reason,
+        actorId: typeof req.body?.actorId === 'string' ? req.body.actorId : '',
+        correlationId: req.correlationId,
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+      });
+      res.json({ success: true, data: result, correlationId: req.correlationId });
+    } catch (err) {
+      knownError(req, res, err, next);
+    }
+  });
+
+  router.delete('/ops/config/feature-flags/:flag/kill-switch', admin, needCapabilities, async (req, res, next) => {
+    try {
+      const result = await capabilities!.use(
+        req.header('x-capability-token'),
+        { action: 'config.feature_flag.kill_switch.clear', target: req.params.flag },
+        (claims) =>
+          config.clearKillSwitch({
+            flag: req.params.flag,
+            reason: req.body?.reason,
+            expectedVersion: req.body?.expectedVersion,
+            actorId: claims.subject,
+            capabilityId: claims.id,
+            correlationId: req.correlationId,
+            ip: req.ip,
+            userAgent: req.get('user-agent'),
+          })
+      );
+      res.json({ success: true, data: result, correlationId: req.correlationId });
+    } catch (err) {
+      knownError(req, res, err, next);
+    }
+  });
+
+  router.post('/ops/config/evidence/flush', admin, (req, res) => {
+    const result = config.flushPendingEvidence();
+    res.status(result.remaining > 0 ? 503 : 200).json({ success: result.remaining === 0, data: result, correlationId: req.correlationId });
+  });
+
+  // -- Signed audit receipts (#592) ------------------------------------------
+  // Verify: signature first (constant time), then claims; with auditEventId the
+  // receipt must also describe that exact stored event. Reissue: the retry path
+  // for a lost receipt, disclosed only to the actor the change is attributed
+  // to; the capability is released on refusal.
+
+  const receiptKey = (req: any, res: any): string | null | undefined => {
+    try {
+      return receiptKeyFromEnv(options.receiptEnv ?? process.env);
+    } catch {
+      fail(res, req, 503, 'RECEIPT_KEY_INVALID', 'The audit receipt signing key is configured but invalid');
+      return undefined;
+    }
+  };
+
+  router.post('/ops/audit-receipts/verify', admin, (req, res, next) => {
+    try {
+      const receipt = typeof req.body?.receipt === 'string' ? req.body.receipt : '';
+      if (!receipt) return fail(res, req, 400, 'INVALID_RECEIPT_VERIFICATION', 'receipt (a signed receipt string) is required');
+      const key = receiptKey(req, res);
+      if (key === undefined) return;
+      if (key === null) return fail(res, req, 503, 'RECEIPT_KEY_MISSING', `${RECEIPT_KEY_ENV} is not set, so receipts cannot be verified by this instance`);
+      const eventId = typeof req.body?.auditEventId === 'string' && req.body.auditEventId !== '' ? req.body.auditEventId : null;
+      const event = eventId ? auditStore.getEventById(eventId) : null;
+      if (eventId && !event) return fail(res, req, 404, 'RECEIPT_EVENT_NOT_FOUND', 'No retained audit event has that id');
+      const outcome = verifyAuditReceipt(receipt, key, event ?? undefined);
+      res.json({ success: outcome.valid, data: outcome, correlationId: req.correlationId });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/ops/audit-receipts/reissue', admin, needCapabilities, async (req, res, next) => {
+    try {
+      const auditEventId = typeof req.body?.auditEventId === 'string' ? req.body.auditEventId.trim() : '';
+      if (!auditEventId) {
+        return fail(res, req, 400, 'INVALID_RECEIPT_VERIFICATION', 'auditEventId (the id of a recorded administrative change) is required');
+      }
+      const key = receiptKey(req, res);
+      if (key === undefined) return;
+      const receipt = await capabilities!.use(
+        req.header('x-capability-token'),
+        { action: 'audit.receipt.reissue', target: auditEventId },
+        (claims) => reissueAuditReceipt(auditStore.getEventById(auditEventId), key, claims.subject)
+      );
+      res.json({ success: true, data: { auditEventId, receipt }, correlationId: req.correlationId });
+    } catch (err) {
+      if (err instanceof AuditReceiptError) return fail(res, req, err.httpStatus, err.code, err.message);
       knownError(req, res, err, next);
     }
   });

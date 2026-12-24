@@ -86,6 +86,8 @@ durable by setting the flag's environment variable (for example
 | Failure spike with fewer than `minSamples` operations | Not trusted yet; keeps watching |
 | Process restarts | Overrides and rollouts are lost together; the environment value applies again, which is the safe state |
 | Rollback on a `PROMOTED` rollout | `409 ROLLOUT_FINISHED`; use a normal feature-flag change |
+| Kill switch engaged before start (#609) | `409 ROLLOUT_KILLED`. Nothing is changed or written. |
+| Kill switch engaged while monitoring (#609) | The next `evaluate` rolls back with trigger `KILL_SWITCH` and restores the pre-rollout override, then verifies. The flag is already off for everyone in the meantime. Clearing the kill switch later does not resume the rollout. |
 
 ## Recovery
 

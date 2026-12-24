@@ -57,6 +57,16 @@ export const SENSITIVE_ACTIONS = {
     defaultTtlMs: 5 * 60_000,
     maxTtlMs: 15 * 60_000,
   },
+  'config.feature_flag.kill_switch.clear': {
+    description: 'Clear an engaged feature-flag kill switch (target: flag name). Engaging needs no capability.',
+    defaultTtlMs: 5 * 60_000,
+    maxTtlMs: 15 * 60_000,
+  },
+  'audit.receipt.reissue': {
+    description: 'Re-issue the signed receipt for one recorded administrative change (target: audit event id). Subject must be the actor the change is attributed to.',
+    defaultTtlMs: 5 * 60_000,
+    maxTtlMs: 15 * 60_000,
+  },
 } as const satisfies Record<string, SensitiveActionSpec>;
 
 export type SensitiveAction = keyof typeof SENSITIVE_ACTIONS;

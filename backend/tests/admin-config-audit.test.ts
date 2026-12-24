@@ -64,6 +64,7 @@ describe('admin config — evidence for every change (#292)', () => {
       effective: true,
       source: 'environment',
       override: null,
+      killSwitch: null,
     });
   });
 

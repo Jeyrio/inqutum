@@ -114,6 +114,14 @@ issued, as the issue requires. Beyond that:
 - **Failures are never retried.** A sweep that errors part-way may have removed
   part of a batch, so it throws `NonRetryableJobError` and waits for a human
   instead of retrying and compounding the damage.
+- **Verified, atomic apply (#595).** Deletes run in one transaction when the
+  database supports it. Each DELETE must remove exactly the planned rows and a
+  follow-up SELECT must find none of them. Each DELETE also re-checks
+  protection, so a row that became protected after planning is never deleted.
+  The result carries a deletion manifest and its digest. An optional
+  `authorizeApply` gates apply runs. A read-only `retention.verify` job proves
+  the policy is enforced over time. See
+  [RETENTION_ENFORCEMENT_VERIFICATION.md](RETENTION_ENFORCEMENT_VERIFICATION.md).
 
 ## Why the decision is a pure function
 

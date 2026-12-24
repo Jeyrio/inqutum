@@ -26,6 +26,11 @@
  *  - Attribution: every change goes through AdminConfigService, so each start and
  *    rollback has hash-chained audit evidence and a config version.
  *
+ *  - Kill switch (#609): a rollout cannot start while the flag's kill switch is
+ *    engaged, and an engaged kill switch rolls an active rollout back on the
+ *    next evaluate (trigger KILL_SWITCH), restoring the pre-rollout override so
+ *    clearing the kill switch later does not silently re-enable the rollout.
+ *
  * Rollouts are process-local, like the overrides they manage; a restart clears
  * both and the environment value applies again. See docs/ROLLOUT_GUARD.md.
  */
@@ -36,7 +41,7 @@ import type { MetricsRegistry } from '../observability/telemetry';
 
 export type RolloutState = 'MONITORING' | 'PROMOTED' | 'ROLLED_BACK' | 'ROLLBACK_PENDING' | 'SUPERSEDED';
 
-export type RolloutTrigger = 'THRESHOLD_BREACH' | 'SIGNAL_LOST' | 'INSUFFICIENT_SIGNAL' | 'MANUAL';
+export type RolloutTrigger = 'THRESHOLD_BREACH' | 'SIGNAL_LOST' | 'INSUFFICIENT_SIGNAL' | 'MANUAL' | 'KILL_SWITCH';
 
 export type RolloutGuardErrorCode =
   | 'INVALID_ROLLOUT'
@@ -46,6 +51,7 @@ export type RolloutGuardErrorCode =
   | 'ROLLOUT_ALREADY_ACTIVE'
   | 'TOO_MANY_ACTIVE_ROLLOUTS'
   | 'ROLLOUT_FINISHED'
+  | 'ROLLOUT_KILLED'
   | 'SIGNAL_UNAVAILABLE';
 
 const HTTP_STATUS: Record<RolloutGuardErrorCode, number> = {
@@ -56,6 +62,7 @@ const HTTP_STATUS: Record<RolloutGuardErrorCode, number> = {
   ROLLOUT_ALREADY_ACTIVE: 409,
   TOO_MANY_ACTIVE_ROLLOUTS: 429,
   ROLLOUT_FINISHED: 409,
+  ROLLOUT_KILLED: 409,
   SIGNAL_UNAVAILABLE: 503,
 };
 
@@ -105,7 +112,7 @@ export interface RollbackVerification {
   checkedAt: string;
   /** Effective value of the flag when checked. */
   effective: boolean;
-  source: 'override' | 'environment';
+  source: 'override' | 'environment' | 'kill_switch';
   expectedEffective: boolean;
   problems: string[];
 }
@@ -315,6 +322,9 @@ export class RolloutGuard {
       }
 
       const before = this.flagState(flag);
+      if (before.killSwitch) {
+        throw new RolloutGuardError('ROLLOUT_KILLED', `"${flag}" is stopped by its kill switch; clear it before starting a rollout`);
+      }
       if (before.effective) {
         throw new RolloutGuardError('NOTHING_TO_ROLL_OUT', `"${flag}" is already enabled (${before.source}); there is nothing to roll out`);
       }
@@ -379,6 +389,13 @@ export class RolloutGuard {
       if (rollout.state !== 'MONITORING') return this.view(rollout);
 
       const current = this.flagState(rollout.flag);
+      if (current.killSwitch) {
+        // The flag is already off for everyone; restore the pre-rollout override
+        // so clearing the kill switch later cannot silently resume the rollout.
+        return this.view(
+          await this.rollbackNow(rollout, 'KILL_SWITCH', `Kill switch engaged by ${current.killSwitch.engagedBy}: ${current.killSwitch.reason}`, null)
+        );
+      }
       if (current.override !== true) {
         this.finish(rollout, 'SUPERSEDED');
         this.event(rollout, 'SUPERSEDED', `Override changed outside the rollout (now ${current.source}, ${current.effective}); the guard left it alone`);

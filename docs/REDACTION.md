@@ -18,8 +18,8 @@ The redaction engine (`backend/src/security/redaction.ts`) applies deterministic
 | Bearer / Auth Token | `Bearer\s+([A-Za-z0-9\-._~+/]+=*)` | `Bearer [REDACTED_TOKEN]` |
 | PEM Private Key | `-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]+-----END [A-Z ]*PRIVATE KEY-----` | `[REDACTED_PRIVATE_KEY]` |
 | URL Credentials | `(:\/\/[^:/\s]+:)[^@\s]+(@)` | `postgres://user:[REDACTED]@host:port/db` |
-| Key-Value Secrets | `((?:password\|secret\|apiKey\|api_secret\|auth_token)\s*[=:]\s*)[^\s,;&"']+` | `password=[REDACTED]`, `apiKey: [REDACTED]` |
-| JSON Quoted Credentials | `"?(password\|secret\|apiKey\|api_secret\|auth_token)"?\s*:\s*"[^"]+"` | `"$1":"[REDACTED]"` |
+| Key-Value Secrets | `((?:password\|secret\|api[_-]?key\|api_secret\|auth_token\|access_token\|refresh_token\|private_key\|privatekey)\s*[=:]\s*)[^\s,;&"']+` | `password=[REDACTED]`, `apiKey: [REDACTED]`, `api_key=[REDACTED]` |
+| JSON Quoted Credentials | `"?(password\|secret\|api[_-]?key\|api_secret\|auth_token\|access_token\|refresh_token\|private_key\|privatekey)"?\s*:\s*"[^"]+"` | `"$1":"[REDACTED]"` |
 | Object Property Keys | Keys containing `secret`, `password`, `authorization`, `privatekey`, `token`, `credential`, `apikey` | Value replaced with `'[REDACTED]'` |
 
 ### Public Value Preservation
@@ -67,12 +67,49 @@ Redaction rules strictly preserve public identifiers necessary for blockchain au
 
 ---
 
-## 4. Recovery & Rollback Behavior
+## 4. Canary sweep across every sink (#467)
+
+`backend/tests/privacy-redaction-canary-sweep.test.ts` plants one canary of every
+secret shape (Stellar seed, bearer token, database URL password, PEM block,
+`api_key=`, `password:`, `access_token=`) into every caller-controlled free-text
+field. It drives each real sink end to end and fails if **any fragment of any
+canary** appears in the output. A new field or sink that bypasses redaction
+fails here even if no unit test names it.
+
+| Sink | Covered output |
+| --- | --- |
+| Structured logs | Recent-log buffer, dev console line, production JSON line (success, failure, repeated retries) |
+| Audit trail | `exportAuditEvents` as JSON, NDJSON and CSV, plus the hash chain after redaction |
+| Signed receipts | The receipt string and its decoded claims |
+| Admin config | `GET /api/ops/config` snapshot (kill-switch reason) and its audit events |
+| Invoice exports | JSON and CSV artifacts |
+| Error bodies | `buildUserSafeErrorResponse` for validation, retryable, multi-line and authorization errors, and a refused cross-scope export |
+
+Leaks found by running the sweep against `main` before this change, all fixed here:
+
+| Leak | Fix |
+| --- | --- |
+| Audit `reason` and `actor.userAgent` were stored and exported verbatim; every secret shape leaked through JSON, NDJSON and CSV audit exports. | Redacted in `recordEvent` **before hashing**, so the chain still verifies over what is stored. |
+| The audit CSV did not neutralize formula cells (`=`, `+`, `-`, `@`). | Every cell is redacted and formula-neutralized with a leading `'`. This also scrubs events recorded before write-time redaction existed. |
+| `api_key=...` / `api-key: ...` were never redacted: the pattern only knew `apiKey`. This affected logs and invoice export memos. | `api[_-]?key` (and `refresh_token`) in both key-value patterns. |
+
+Edge cases:
+
+- **Correlation ids.** A client-supplied `x-correlation-id` that passes the id
+  pattern is logged as is. Correlation ids are identifiers, not secrets.
+- **Redaction is lossy by design.** A reason such as `password: hunter2` is
+  stored as `password: [REDACTED]`. The original text is not recoverable from
+  the audit trail.
+
+## 5. Recovery & Rollback Behavior
 
 - **Stateless Pipeline**: The redaction engine operates in-memory on strings, response envelopes, and telemetry events. No database schema changes or state migrations are introduced.
 - **Zero In-Flight Residue**: Cancelled or timed-out exports discard uncommitted artifacts immediately (`this.artifacts.delete`), leaving no corrupt or partial data to recover or roll back.
 - **Rollback Procedure**: In the event of an operational issue, rolling back to the previous commit is safe and immediate. Existing interfaces (`sanitizeForLogging`, `buildUserSafeErrorResponse`, `sendFailure`, `toExportRecord`) maintain backward-compatible function signatures.
 - **Verification Command**:
   ```bash
-  cd backend && node --import tsx --test tests/redaction.test.ts
+  cd backend && node --import tsx --test tests/redaction.test.ts tests/privacy-redaction-canary-sweep.test.ts
   ```
+- **Migration**: none. Audit events recorded before this change keep their raw
+  `reason` in memory until they age out or the process restarts. The CSV export
+  scrubs them on the way out.

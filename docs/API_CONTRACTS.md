@@ -241,6 +241,11 @@ cursor. These semantics are pinned by
 | `POST` | `/api/ops/capabilities` | `admin` | 201, 400, 401, 403 | Issue an expiring, single-use capability token for one sensitive action on one target. |
 | `GET` | `/api/ops/config` | `admin` | 200, 401, 403 | Effective runtime configuration, its version and the source of each value. |
 | `PUT` | `/api/ops/config/feature-flags/:flag` | `admin` + capability | 200, 400, 401, 403, 404, 409, 503 | Set or clear a feature-flag override. Writes audit evidence first. |
+| `POST` | `/api/ops/config/feature-flags/:flag/kill-switch` | `admin` | 200, 400, 401, 403, 404 | Engage the kill switch: the flag falls back to its safe default. Idempotent; no capability or version, so it is never delayed. See [ADMIN_CONFIG_AUDIT.md](ADMIN_CONFIG_AUDIT.md). |
+| `DELETE` | `/api/ops/config/feature-flags/:flag/kill-switch` | `admin` + capability | 200, 400, 401, 403, 404, 409, 503 | Clear the kill switch. Also needs X-Capability-Token; writes audit evidence first. See [ADMIN_CONFIG_AUDIT.md](ADMIN_CONFIG_AUDIT.md). |
+| `POST` | `/api/ops/config/evidence/flush` | `admin` | 200, 401, 403, 503 | Retry audit evidence queued by an emergency stop during an audit outage. See [ADMIN_CONFIG_AUDIT.md](ADMIN_CONFIG_AUDIT.md). |
+| `POST` | `/api/ops/audit-receipts/verify` | `admin` | 200, 400, 401, 403, 404, 503 | Verify a signed audit receipt for an administrative change, optionally against its stored audit event. See [SIGNED_ADMIN_RECEIPTS.md](SIGNED_ADMIN_RECEIPTS.md). |
+| `POST` | `/api/ops/audit-receipts/reissue` | `admin` + capability | 200, 400, 401, 403, 404, 409, 503 | Re-issue the signed receipt for a recorded administrative change to the actor it is attributed to. Also needs X-Capability-Token. See [SIGNED_ADMIN_RECEIPTS.md](SIGNED_ADMIN_RECEIPTS.md). |
 | `POST` | `/api/ops/rollouts` | `admin` + capability | 201, 400, 401, 403, 404, 409, 429, 503 | Start a guarded feature-flag rollout ([ROLLOUT_GUARD.md](ROLLOUT_GUARD.md)). |
 | `GET` | `/api/ops/rollouts` | `admin` | 200, 401, 403 | List rollouts and those needing attention. |
 | `GET` | `/api/ops/rollouts/:id` | `admin` | 200, 401, 403, 404 | One rollout with its rollback verification. |
