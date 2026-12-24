@@ -778,6 +778,15 @@ export const API_CONTRACT: ContractEndpoint[] = [
     responses: [200, 400, 401, 403],
   },
   {
+    method: 'POST',
+    path: '/api/ops/policy/simulate/preview',
+    group: 'admin',
+    surfaces: PG_ONLY,
+    auth: 'admin',
+    summary: 'Return a signed-cursor paginated preview of records affected by a policy proposal.',
+    responses: [200, 400, 401, 403, 503],
+  },
+  {
     method: 'GET',
     path: '/api/ops/stale-projections/detect',
     group: 'admin',

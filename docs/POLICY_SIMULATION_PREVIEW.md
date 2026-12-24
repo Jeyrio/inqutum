@@ -66,3 +66,23 @@ Content-Type: application/json
 - **Unsettled Transactions in Deprecated Assets**: When removing an asset from `allowedAssets`, the simulation explicitly calculates the unpaid volume at risk and warns against cutover without a grace period.
 - **Irreversible Cutover Failure**: If an operator commits a policy restriction without grandfathering, existing checkout pages for pending invoices fail verification.
 - **Rollback Procedure**: Policy updates in Inqutum are managed via environment configuration variables (`POLICY_MIN_INVOICE_AMOUNT`, `POLICY_MAX_INVOICE_AMOUNT`, `POLICY_ALLOWED_ASSETS`). Rolling back requires restoring the prior environment variables; if invoices were expired prematurely during the window, recovery jobs can inspect the simulation audit log to identify affected records for seller notification.
+
+## Paginated Affected-Record Preview
+
+`POST /api/ops/policy/simulate/preview` returns a bounded page of affected
+invoices with full-dataset risk and workflow summaries. Affected records are
+those allowed by the current policy but denied by the proposal. The endpoint
+requires the admin bearer token and an actor with `maintainer` or `admin` role.
+
+Pages default to 20 records and are capped at 100. Configure
+`POLICY_PREVIEW_CURSOR_SECRET` with a secret of at least 32 characters to enable
+continuation cursors. Cursors are HMAC-signed and bound to the proposal and
+dataset; retrying the same request against unchanged data returns the same
+page. A tampered cursor, changed proposal, or dataset drift returns
+`INVALID_PREVIEW_CURSOR`; restart at the first page.
+
+Live invoice enumeration failures return `503 PREVIEW_STORAGE_UNAVAILABLE`,
+never an empty-impact response. Named fixtures do not require live storage.
+Simulation is read-only, so no rollback is needed; policy rollback still means
+restoring the prior environment settings. Preserve the report and assess
+grandfathering before applying a restrictive policy to pending invoices.
