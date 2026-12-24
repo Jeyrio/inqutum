@@ -37,13 +37,14 @@ Inqutum processes invoice generation, crypto payment verification, merchant fina
 
 ## 3. Webhooks Boundaries
 - **SSRF Prevention & Destination Allow-Listing**:
-  `validateWebhookDestinationUrl` enforces that outbound webhooks only send traffic to public HTTPS targets:
+  `validateWebhookDestinationUrl` requires an explicit host allow-list and enforces public HTTPS targets (HTTP is an explicit development-only option):
   - Blocks loopback addresses: `localhost`, `127.0.0.1`, `0.0.0.0`, `::1`.
   - Blocks AWS/GCP cloud metadata endpoints: `169.254.169.254`, `metadata.google.internal`.
   - Blocks RFC 1918 private subnets: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`.
-  - Blocks embedded credentials (`https://user:pass@domain.com`).
+  - Blocks unlisted hosts, non-default ports, whitespace, and embedded credentials (`https://user:pass@domain.com`).
+  - The helper is a synchronous preflight only; a sender must also resolve the destination using `checkPublicDestination` immediately before connecting. DNS failures should be retried; private resolutions must not be retried until the destination/policy is corrected.
 - **Private Field Stripping**:
-  `sanitizeWebhookPayload` enforces `DEFAULT_WEBHOOK_ALLOWLIST`. Internal properties (such as database identifiers, private signing keys, bearer tokens, and connection strings) are stripped before serialization.
+  `sanitizeWebhookPayload` enforces `DEFAULT_WEBHOOK_ALLOWLIST`. Only own data properties with primitive finite values are copied; nested objects, accessors, non-finite numbers, and strings over 4096 characters are dropped. Internal properties (such as database identifiers, private signing keys, bearer tokens, and connection strings) are stripped before serialization.
 - **Cryptographic Signature & Replay Prevention**:
   Inbound webhooks require valid `X-Webhook-Signature` HMAC-SHA256 headers evaluated with timing-safe comparison (`timingSafeEqual`) and a bounded timestamp tolerance window (300 seconds).
 

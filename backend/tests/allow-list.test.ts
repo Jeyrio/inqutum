@@ -11,6 +11,7 @@ import {
   checkImportFileStat,
   checkOutboundUrl,
   checkPublicDestination,
+  isOutboundHostAllowed,
   isPublicAddress,
 } from '../src/security/allow-list';
 import { EmailDeliveryError, createHttpApiTransport } from '../src/notifications/email-delivery';
@@ -58,6 +59,33 @@ describe('Allow-list — outbound URLs', () => {
   it('an empty allow-list denies everything', () => {
     assert.equal(code(() => checkOutboundUrl('https://api.mail.example/', { hosts: [] })), 'URL_HOST_NOT_ALLOWED');
   });
+
+  it('rejects malformed allow-list entries instead of interpreting them as hosts', () => {
+    for (const host of [
+      'https://api.mail.example/path',
+      'api.mail.example:8443',
+      '*.192.0.2.1',
+      '*.*.example.com',
+      'api..example.com',
+      ' api.mail.example',
+      'api.mail.example ',
+      '127.1',
+      '2130706433',
+    ]) {
+      assert.equal(code(() => checkOutboundUrl('https://api.mail.example/send', { hosts: [host] })), 'URL_POLICY_INVALID', host);
+    }
+    assert.equal(
+      code(() => checkOutboundUrl('https://api.mail.example/send', undefined as unknown as { hosts: string[] })),
+      'URL_POLICY_INVALID',
+    );
+  });
+
+  it('matches exact hosts and wildcard subdomains without matching the wildcard apex', () => {
+    assert.equal(isOutboundHostAllowed('eu.provider.example', POLICY), true);
+    assert.equal(isOutboundHostAllowed('provider.example', POLICY), false);
+    assert.equal(isOutboundHostAllowed('api.mail.example.', POLICY), true);
+    assert.equal(isOutboundHostAllowed('api.mail.example.evil.example', POLICY), false);
+  });
 });
 
 describe('Allow-list — destinations', () => {
@@ -103,6 +131,17 @@ describe('Allow-list — email provider transport', () => {
     assert.throws(
       () => createHttpApiTransport({ ...options(async () => [], fetch), endpoint: 'https://evil.example/send' }),
       (e: AllowListViolation) => e.code === 'URL_HOST_NOT_ALLOWED'
+    );
+  });
+
+  it('requires a host allow-list when constructing an HTTP provider transport', () => {
+    assert.throws(
+      () => createHttpApiTransport({
+        endpoint: 'https://api.mail.example/send',
+        token: 'token',
+        from: 'billing@example.com',
+      } as unknown as Parameters<typeof createHttpApiTransport>[0]),
+      (e: AllowListViolation) => e.code === 'URL_POLICY_INVALID',
     );
   });
 

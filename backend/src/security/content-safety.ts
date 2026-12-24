@@ -12,6 +12,8 @@
  */
 
 import type { NextFunction, Request, Response } from 'express';
+import { isIP } from 'node:net';
+import { isOutboundHostAllowed, isPublicAddress } from './allow-list';
 
 // C0/C1 controls (keeping \t \n \r for multiline), zero-width chars and BOM.
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F​-‍⁠﻿]/g;
@@ -186,15 +188,15 @@ export function securityHeaders() {
  */
 export function validateWebhookDestinationUrl(
   input: unknown,
-  options: { allowHttp?: boolean; allowPrivateIp?: boolean } = {}
+  options: { hosts: readonly string[]; allowHttp?: boolean }
 ): boolean {
+  if (!options || !Array.isArray(options.hosts)) return false;
   if (typeof input !== 'string') return false;
-  const raw = input.trim();
-  if (!raw || /[\u0000-\u001F\u007F\s\\]/.test(raw)) return false;
+  if (!input || /[\u0000-\u0020\u007F\\]/.test(input)) return false;
 
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(input);
   } catch {
     return false;
   }
@@ -208,41 +210,24 @@ export function validateWebhookDestinationUrl(
 
   // No credentials
   if (url.username || url.password) return false;
+  // WHATWG URL normalizes the default port to an empty string.
+  if (url.port !== '') return false;
 
   const hostname = url.hostname.toLowerCase();
   if (!hostname) return false;
-
-  if (!options.allowPrivateIp) {
-    // Loopback & local
-    if (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '0.0.0.0' ||
-      hostname === '::1' ||
-      hostname === '[::1]' ||
-      hostname.endsWith('.localhost') ||
-      hostname.endsWith('.local')
-    ) {
-      return false;
-    }
-
-    // Cloud metadata services
-    if (hostname === '169.254.169.254' || hostname === 'metadata.google.internal' || hostname === 'instance-data') {
-      return false;
-    }
-
-    // IPv4 private ranges (RFC 1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
-    const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
-    if (ipv4Match) {
-      const a = parseInt(ipv4Match[1], 10);
-      const b = parseInt(ipv4Match[2], 10);
-      if (a === 10) return false;
-      if (a === 172 && b >= 16 && b <= 31) return false;
-      if (a === 192 && b === 168) return false;
-      if (a === 127) return false;
-      if (a === 0) return false;
-      if (a === 169 && b === 254) return false;
-    }
+  try {
+    if (!isOutboundHostAllowed(hostname, { hosts: options.hosts })) return false;
+  } catch {
+    return false;
+  }
+  const address = hostname.replace(/^\[|\]$/g, '');
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    (isIP(address) !== 0 && !isPublicAddress(address))
+  ) {
+    return false;
   }
 
   return true;
@@ -288,7 +273,16 @@ export function sanitizeWebhookPayload<T extends Record<string, any>>(
 
     // Filter against allowlist
     if (allowSet.has(key)) {
-      sanitized[key] = payload[key];
+      const descriptor = Object.getOwnPropertyDescriptor(payload, key);
+      if (!descriptor || !('value' in descriptor)) continue;
+      const value: unknown = descriptor.value;
+      if (typeof value === 'string' && value.length <= 4096) {
+        sanitized[key] = value;
+      } else if (typeof value === 'number' && Number.isFinite(value)) {
+        sanitized[key] = value;
+      } else if (typeof value === 'boolean') {
+        sanitized[key] = value;
+      }
     }
   }
 

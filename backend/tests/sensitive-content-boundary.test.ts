@@ -118,6 +118,8 @@ describe('Sensitive content boundary contracts (Issue #266)', () => {
   });
 
   describe('Webhooks boundary tests', () => {
+    const webhookPolicy = { hosts: ['api.merchant.com', 'hooks.slack.com'] };
+
     it('proves SSRF prevention blocks loopback, cloud metadata, and RFC 1918 private IPs', () => {
       const blockedDestinations = [
         'http://localhost/webhook',
@@ -135,7 +137,7 @@ describe('Sensitive content boundary contracts (Issue #266)', () => {
 
       for (const url of blockedDestinations) {
         assert.equal(
-          validateWebhookDestinationUrl(url),
+          validateWebhookDestinationUrl(url, { hosts: [...webhookPolicy.hosts, 'localhost', '127.0.0.1', '10.0.0.1'] }),
           false,
           `validateWebhookDestinationUrl should reject dangerous destination: ${url}`
         );
@@ -143,8 +145,32 @@ describe('Sensitive content boundary contracts (Issue #266)', () => {
     });
 
     it('permits valid public HTTPS webhook destinations', () => {
-      assert.equal(validateWebhookDestinationUrl('https://api.merchant.com/webhooks/inqutum'), true);
-      assert.equal(validateWebhookDestinationUrl('https://hooks.slack.com/services/T00/B00/X00'), true);
+      assert.equal(validateWebhookDestinationUrl('https://api.merchant.com/webhooks/inqutum', { hosts: webhookPolicy.hosts }), true);
+      assert.equal(validateWebhookDestinationUrl('https://hooks.slack.com/services/T00/B00/X00', { hosts: webhookPolicy.hosts }), true);
+    });
+
+    it('fails closed without an explicit host allow-list and rejects unlisted hosts', () => {
+      assert.equal(validateWebhookDestinationUrl('https://api.merchant.com/webhooks/inqutum'), false);
+      assert.equal(
+        validateWebhookDestinationUrl('https://api.merchant.com.evil.example/webhook', { hosts: webhookPolicy.hosts }),
+        false,
+      );
+      assert.equal(
+        validateWebhookDestinationUrl('http://api.merchant.com/webhook', { hosts: webhookPolicy.hosts }),
+        false,
+      );
+      assert.equal(
+        validateWebhookDestinationUrl(' https://api.merchant.com/webhook', { hosts: webhookPolicy.hosts }),
+        false,
+      );
+      assert.equal(
+        validateWebhookDestinationUrl('https://api.merchant.com:8443/webhook', { hosts: webhookPolicy.hosts }),
+        false,
+      );
+      assert.equal(
+        validateWebhookDestinationUrl('http://api.merchant.com/webhook', { hosts: webhookPolicy.hosts, allowHttp: true }),
+        true,
+      );
     });
 
     it('proves webhook payloads strip sensitive internal fields and preserve allowlisted fields', () => {
@@ -178,6 +204,31 @@ describe('Sensitive content boundary contracts (Issue #266)', () => {
       assert.equal((sanitized as any).sellerPrivateKey, undefined);
       assert.equal((sanitized as any).adminAuthToken, undefined);
       assert.equal((sanitized as any).dbConnectionString, undefined);
+    });
+
+    it('drops non-scalar, oversized, non-finite, and accessor-backed allow-listed values', () => {
+      let getterRead = false;
+      const event = {
+        id: 'evt-101',
+        type: { nested: 'not scalar' },
+        memo: 'm'.repeat(4097),
+        amount: Number.NaN,
+      };
+      Object.defineProperty(event, 'status', {
+        enumerable: true,
+        get() {
+          getterRead = true;
+          return 'PAID';
+        },
+      });
+
+      const sanitized = sanitizeWebhookPayload(event);
+      assert.equal(sanitized.id, 'evt-101');
+      assert.equal(sanitized.type, undefined);
+      assert.equal(sanitized.memo, undefined);
+      assert.equal(sanitized.amount, undefined);
+      assert.equal(sanitized.status, undefined);
+      assert.equal(getterRead, false);
     });
   });
 

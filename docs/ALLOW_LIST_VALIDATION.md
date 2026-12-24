@@ -6,7 +6,7 @@ entry.
 
 | Check | Where it runs | Rule |
 |-------|---------------|------|
-| Outbound URL | `createHttpApiTransport({ allowList })`, when the transport is built | `https:` only, no `user:pass@`, default port only, host on the list. An IP literal passes only if that exact literal is listed. |
+| Outbound URL | `createHttpApiTransport({ allowList })`, when the transport is built | An explicit host list is required; `https:` only, no `user:pass@`, default port only, host on the list. An IP literal passes only if that exact literal is listed. |
 | Destination | Same transport, before **every** send | Every address the host resolves to must be public (not in an IANA special-purpose block). |
 | Import file type | `npm run db:import`, before the file is read | Regular file, extension `.csv` / `.ndjson` / `.jsonl`, at most `IMPORT_MAX_BYTES` (default 10 MiB). |
 | Import file content | `npm run db:import`, after reading | Valid UTF-8 with no NUL bytes, and the first line must match the extension. |
@@ -23,13 +23,20 @@ createHttpApiTransport({
 
 - `*.provider.example` matches `eu.provider.example`, but not `provider.example` itself.
 - Matching ignores case and a trailing dot.
+- Entries are hostnames or IP literals only; URLs, ports, malformed wildcard patterns, and invalid DNS labels fail during transport construction.
 - Requests use `redirect: 'error'`. A provider that redirects a POST would re-send the message body to a host nobody listed, so a redirect fails the send instead.
+- The endpoint sent to `fetch` is the same normalized URL that passed validation.
+
+Webhook destination validation also requires explicit `hosts`. Its synchronous
+helper is only a URL/host preflight; any service that actually connects must
+also resolve the host with `checkPublicDestination` immediately before sending.
+Do not treat an allow-listed hostname as proof that its DNS answers are safe.
 
 ## Failure codes
 
 | Code | Meaning | Delivery category | Retryable |
 |------|---------|-------------------|-----------|
-| `URL_*` | Endpoint rejected at startup | thrown, process should not start | — |
+| `URL_POLICY_INVALID`, `URL_*` | Missing/malformed host policy or endpoint rejected at startup | thrown, process should not start | — |
 | `DESTINATION_UNRESOLVABLE` | DNS lookup failed or returned nothing | `transient` | yes |
 | `DESTINATION_NOT_PUBLIC` | A resolved address is private, loopback, link-local (cloud metadata), CGNAT, multicast or reserved | `config` | no |
 | `FILE_NOT_REGULAR`, `FILE_TYPE_NOT_ALLOWED`, `FILE_TOO_LARGE`, `FILE_NOT_TEXT`, `FILE_CONTENT_MISMATCH` | Import file refused | CLI exit code `1` | after fixing the file |
@@ -46,10 +53,11 @@ createHttpApiTransport({
 
 - An allow-list rejection makes no change anywhere: the email is never sent and the import never reads rows.
 - Recover by fixing the configuration (add the host, or move the provider to a public address) or the file, then retry.
-- To roll back, revert the commit. Callers that do not pass `allowList` behave exactly as before.
+- To roll back, revert the commit. HTTP transport callers must migrate by supplying the provider's explicit host list; SMTP callers are unchanged.
 
 ## Contract and migration
 
-- `createHttpApiTransport` gains an optional `allowList`. Without it the transport only adds `redirect: 'error'`.
+- `createHttpApiTransport` now requires `allowList`. Add the provider hostname (or a narrowly scoped subdomain wildcard) to every construction call. Missing or invalid policy fails at startup; there is no permissive fallback.
+- `validateWebhookDestinationUrl` requires an explicit host list and returns false when the policy is absent or the host is not listed.
 - The import CLI now refuses files with a missing or unknown extension. Rename such files to `.csv` / `.ndjson`.
 - No schema change.

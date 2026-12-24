@@ -10,6 +10,8 @@ Code: `backend/src/security/content-safety.ts`, `frontend/lib/safe-content.js`.
 | Plain-text fields (description, customer/seller/payer name) | Tags, HTML comments, control, zero-width and bidi-override characters removed; NFC-normalised | **Stripped** at the API boundary; empty results are dropped |
 | Emails | Conservative allow-list (no quotes, `?`, `&`, `%`, whitespace, markup) | **Rejected** (`400` / `INVALID_PAYER_EMAIL`) |
 | External URLs | `https` only (`http` for local dev config), no embedded credentials, no control characters | **Rejected**, or a safe fallback link |
+| Outbound destinations | Explicit server-configured host allow-list; resolved addresses must all be public before each send | **Denied**; no send on policy or destination failure |
+| Webhook content | Only explicitly allow-listed own fields with bounded primitive values are copied; accessors and nested objects are dropped | **Dropped** from the emitted payload |
 | Output | Always escaped again where HTML is built by hand | **Escaped** |
 
 `<` immediately followed by a letter, `/`, `!` or `?` counts as markup and is
@@ -49,3 +51,6 @@ injects inline scripts; a nonce-based CSP would be the follow-up.
 - `getExplorerTransactionUrl` returns the explorer home for a malformed hash.
 - `shareInvoiceByEmail` throws `Client email address is not valid` for an
   address that fails the mailto check.
+- HTTP email-provider transports now require an explicit host allow-list.
+  Existing callers must add their exact provider host; SMTP and display-only
+  explorer links are unchanged.
