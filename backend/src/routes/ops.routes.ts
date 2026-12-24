@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { JobStore } from '../jobs/job-types';
-import type { InvoiceStorage } from '../storage/invoice-storage';
+import type { InvoiceStorage, StoredInvoice } from '../storage/invoice-storage';
 import { metrics } from '../observability/telemetry';
 import { buildOpsHealthReport } from '../ops/ops-health';
 import { requireAdmin } from './jobs.routes';
@@ -15,7 +15,14 @@ import {
   PolicySimulationError,
   simulatePolicyChange,
   validateProposedPolicyInput,
+  PolicySimulationPermissionError,
+  PolicySimulationValidationError,
 } from '../domain/policy-simulation';
+import {
+  runPolicySimulationPreview,
+  parsePolicySimulationPreviewRequest,
+  PolicyPreviewError,
+} from '../domain/policy-simulation-preview';
 import { evaluatePolicyDryRun, parsePolicyDryRunRequest, PolicyDryRunError } from '../domain/policy-dry-run';
 import { loadPolicy } from '../domain/policy';
 import { CapabilityError, CapabilityTokenService, capabilityServiceFromEnv } from '../security/capability-tokens';
@@ -88,6 +95,8 @@ export interface OpsRouterOptions {
   jobs?: JobStore;
   /** Same bearer token as /jobs (JOBS_ADMIN_TOKEN). When empty, the route is disabled (403). */
   adminToken?: string;
+  /** HMAC key for policy simulation preview cursors; requires at least 32 characters. */
+  policyPreviewCursorSecret?: string;
   /** Overridable for tests. */
   impersonation?: ImpersonationService;
   /** Health probes per external dependency. Missing probes report `unknown`. */
@@ -207,6 +216,12 @@ export function createOpsRouter(options: OpsRouterOptions): Router {
   const router = Router();
   const impersonation = options.impersonation ?? impersonationService;
   const admin = requireAdmin(options.adminToken);
+  const configuredPolicyPreviewCursorSecret =
+    options.policyPreviewCursorSecret ?? process.env.POLICY_PREVIEW_CURSOR_SECRET;
+  const policyPreviewCursorSecret =
+    configuredPolicyPreviewCursorSecret && configuredPolicyPreviewCursorSecret.length >= 32
+      ? configuredPolicyPreviewCursorSecret
+      : undefined;
   const freeze = options.freeze ?? defaultFreezeService;
   const approvals = options.approvals === undefined ? defaultApprovals(freeze) : options.approvals;
   const retries = options.jobs ? new PartialFailureRetryCoordinator(options.jobs) : null;
@@ -732,6 +747,56 @@ export function createOpsRouter(options: OpsRouterOptions): Router {
     } catch (err) {
       if (err instanceof PolicySimulationError) {
         return fail(res, req, err.httpStatus, err.code, err.message);
+      }
+      next(err);
+    }
+  });
+
+  router.post('/ops/policy/simulate/preview', admin, async (req, res, next) => {
+    try {
+      const parsed = parsePolicySimulationPreviewRequest(req.body, loadPolicy());
+      let invoices: StoredInvoice[] = [];
+      if (!parsed.fixtureName) {
+        if (!options.storage.getAllInvoices) {
+          throw new PolicyPreviewError(
+            'PREVIEW_STORAGE_UNAVAILABLE',
+            'Storage cannot enumerate invoices, so impact cannot be evaluated',
+            503,
+          );
+        }
+        try {
+          invoices = await options.storage.getAllInvoices();
+        } catch {
+          throw new PolicyPreviewError(
+            'PREVIEW_STORAGE_UNAVAILABLE',
+            'Storage could not enumerate invoices, so impact cannot be evaluated',
+            503,
+          );
+        }
+      }
+      const workflows = options.jobs ? (await options.jobs.list({ limit: 1000 })).jobs : [];
+      const page = runPolicySimulationPreview(
+        { ...parsed, invoices, workflows },
+        policyPreviewCursorSecret,
+      );
+      return res.json({ success: true, data: page, correlationId: req.correlationId });
+    } catch (err) {
+      if (err instanceof PolicyPreviewError) {
+        return res.status(err.httpStatus).json({
+          success: false,
+          code: err.code,
+          error: err.message,
+          retryGuidance: err.retryGuidance,
+          correlationId: req.correlationId,
+        });
+      }
+      if (err instanceof PolicySimulationPermissionError || err instanceof PolicySimulationValidationError) {
+        return res.status(err.httpStatus).json({
+          success: false,
+          code: err.code,
+          error: err.message,
+          correlationId: req.correlationId,
+        });
       }
       next(err);
     }
